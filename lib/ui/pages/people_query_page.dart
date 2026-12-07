@@ -195,6 +195,9 @@ class _PeopleQueryPageState extends State<PeopleQueryPage>
             decoration: InputDecoration(
               labelText: '输入员工姓名关键字（支持模糊匹配）',
               hintText: '例如：林、陈思涵、明轩',
+              helperText: kw.isEmpty
+                  ? '默认预览前 20 名员工，输入关键字可在全公司 ${forest.totalCount} 人中搜索'
+                  : '共命中 ${matches.length} 名员工',
               prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: kw.isEmpty
                   ? null

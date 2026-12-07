@@ -21,21 +21,13 @@ class AtomicTextFile {
     }
     final int stamp = DateTime.now().microsecondsSinceEpoch;
     final File tempFile = File('${target.path}.$stamp.tmp');
-    RandomAccessFile? raf;
     try {
-      // 1. 先完整写入临时文件并强制刷盘，确保磁盘已落稳再替换正式文件。
-      raf = await tempFile.open(mode: FileMode.write);
-      await raf.writeFrom(_utf8.encode(content));
-      await raf.flush();
-      await raf.close();
-      raf = null;
+      // 1. 先完整写入临时文件并强制 flush 刷盘，确保句柄关闭且数据落稳。
+      await tempFile.writeAsBytes(_utf8.encode(content), flush: true);
 
-      // 2. 通过同目录 rename 原子替换正式文件（Windows 上 File.rename 支持覆写同盘文件）。
+      // 2. 通过同目录 rename 原子替换正式文件。
       await tempFile.rename(target.path);
-    } catch (e) {
-      if (raf != null) {
-        await raf.close();
-      }
+    } catch (_) {
       if (await tempFile.exists()) {
         try {
           await tempFile.delete();

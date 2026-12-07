@@ -56,10 +56,11 @@ class OrgTreeCanvasPage extends StatefulWidget {
 /// [OrgTreeCanvasPage] 内部状态类，管理视角矩阵、手动节点坐标、画笔/橡皮擦工具与遍历播放器。
 class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     with SingleTickerProviderStateMixin {
-  /// 视图变换控制器（仅通过平移与按钮/滑块缩放控制，禁止滚轮剧烈跳变）。
-  final TransformationController _transformController =
-      TransformationController();
+  /// 当前画布缩放倍率（0.20 ~ 2.00）。
+  double _currentScale = 1.0;
 
+  /// 当前画布视口平移偏移量（场景原点在视口中的像素坐标）。
+  Offset _currentOffset = Offset.zero;
   /// 节点重排平滑插值动画控制器（240ms easeOutCubic，用于折叠与一键整理）。
   late final AnimationController _layoutAnimController;
 
@@ -72,14 +73,13 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// 当前目标布局。
   ForestLayout _targetLayout = ForestLayout.empty;
 
-  /// 触发重算布局时的输入快照键。
-  String _lastLayoutSignature = '';
+  /// 上一次布局计算所依赖的森林引用与交互版本号（O(1) 脏检查，避免每帧字符串拼接）。
+  OrganizationForest? _lastForestRef;
+  int _layoutVersion = 0;
+  int _lastComputedVersion = -1;
 
   /// 当前画布可视区尺寸。
   Size _viewportSize = const Size(1000, 650);
-
-  /// 当前画布缩放倍率（0.20 ~ 2.00）。
-  double _currentScale = 1.0;
 
   /// 用户手动自由拖动过的节点自定义左上角坐标映射（点击「一键整理」后清空）。
   final Map<String, Offset> _customPositions = <String, Offset>{};
@@ -105,10 +105,9 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// 当前鼠标悬停节点 ID。
   String? _hoveredNodeId;
 
-  /// 移动模式下当前正在被拖动的节点 ID 与偏移状态。
+  /// 移动模式下当前正在被拖动的节点 ID 与平移标记。
   String? _draggingNodeId;
   bool _panningBlankCanvas = false;
-  Offset? _lastPanViewportPos;
 
   /// 画笔模式实时连线预览。
   PenConnectPreview? _penPreview;
@@ -155,7 +154,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   void dispose() {
     _traversalTimer?.cancel();
     _layoutAnimController.dispose();
-    _transformController.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -166,15 +164,8 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// @param animate 是否在结构变更时启用平滑插值动画（拖动单节点时不启用以保证跟手）。
   /// @returns 无返回值。
   void _syncLayout(OrganizationForest forest, {bool animate = true}) {
-    final String customSig = _customPositions.entries
-        .map((MapEntry<String, Offset> e) =>
-            '${e.key}:${e.value.dx.toStringAsFixed(1)},${e.value.dy.toStringAsFixed(1)}')
-        .join(';');
-    final String sig =
-        '${forest.totalCount}_${forest.roots.map((Employee e) => e.id).join(",")}_'
-        '${_collapsedIds.join(",")}_${_hideResigned}_${_focusedRootId}_$customSig|'
-        '${forest.allEmployees.map((Employee e) => "${e.id}:${e.managerId}:${e.siblingOrder}:${e.resigned}:${e.name}:${e.position}").join(";")}';
-    if (sig == _lastLayoutSignature) {
+    if (identical(_lastForestRef, forest) &&
+        _lastComputedVersion == _layoutVersion) {
       return;
     }
     final ForestLayout next = ForestLayoutEngine.compute(
@@ -186,7 +177,8 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     );
     _previousLayout = _targetLayout.nodes.isEmpty ? next : _targetLayout;
     _targetLayout = next;
-    _lastLayoutSignature = sig;
+    _lastForestRef = forest;
+    _lastComputedVersion = _layoutVersion;
 
     final Duration dur = animate
         ? AppAnimation.resolveDuration(context, const Duration(milliseconds: 240))
@@ -200,13 +192,21 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     }
   }
 
+  /// 构建当前生效的视口变换矩阵（缩放与平移）。
+  ///
+  /// @returns 组合平移与等比缩放后的 [Matrix4]。
+  Matrix4 _buildTransformMatrix() {
+    return Matrix4.identity()
+      ..translateByDouble(_currentOffset.dx, _currentOffset.dy, 0, 1)
+      ..scaleByDouble(_currentScale, _currentScale, 1, 1);
+  }
+
   /// 将屏幕视口坐标转换为画布逻辑坐标。
   ///
   /// @param viewportPoint 相对画布容器左上角的坐标。
   /// @returns 画布逻辑坐标系下的 [Offset]。
   Offset _toCanvasPoint(Offset viewportPoint) {
-    final Matrix4 inverted = Matrix4.inverted(_transformController.value);
-    return MatrixUtils.transformPoint(inverted, viewportPoint);
+    return (viewportPoint - _currentOffset) / _currentScale;
   }
 
   /// 以视口中心为锚点平滑设置缩放倍率（供按钮与滑块调用）。
@@ -215,35 +215,20 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// @returns 无返回值。
   void _setZoomScale(double targetScale) {
     final double clamped = targetScale.clamp(0.20, 2.00);
-    final double oldScale = _transformController.value.getMaxScaleOnAxis();
-    if ((clamped - oldScale).abs() < 0.001) {
+    if ((clamped - _currentScale).abs() < 0.0005) {
       return;
     }
     final Offset center = Offset(
       _viewportSize.width / 2,
       _viewportSize.height / 2,
     );
-    final double ratio = clamped / oldScale;
-    final Matrix4 next = _transformController.value.clone()
-      ..translateByDouble(center.dx, center.dy, 0, 1)
-      ..scaleByDouble(ratio, ratio, 1, 1)
-      ..translateByDouble(-center.dx, -center.dy, 0, 1);
-    _transformController.value = next;
-    setState(() => _currentScale = clamped);
-  }
-
-  /// 在视口坐标系中增量平移画布。
-  ///
-  /// @param delta 视口位移增量。
-  /// @returns 无返回值。
-  void _panViewportBy(Offset delta) {
-    final Matrix4 next = _transformController.value.clone();
-    next.setTranslationRaw(
-      next.storage[12] + delta.dx,
-      next.storage[13] + delta.dy,
-      0,
-    );
-    _transformController.value = next;
+    // 锁定视口中心对应的场景坐标不变，避免缩放时画面跑偏。
+    final Offset sceneCenter = (center - _currentOffset) / _currentScale;
+    final Offset nextOffset = center - sceneCenter * clamped;
+    setState(() {
+      _currentScale = clamped;
+      _currentOffset = nextOffset;
+    });
   }
 
   /// 将整片可见森林居中并适配到当前窗口视口。
@@ -258,18 +243,21 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     final double scaleY = _viewportSize.height / bounds.height;
     final double scale = math.min(
       1.0,
-      math.max(0.22, math.min(scaleX, scaleY) * 0.92),
+      math.max(0.20, math.min(scaleX, scaleY) * 0.92),
     );
 
-    final double tx =
-        (_viewportSize.width - bounds.width * scale) / 2 - bounds.left * scale;
-    final double ty = (_viewportSize.height - bounds.height * scale) / 2 -
-        bounds.top * scale;
+    final double tx = bounds.width * scale <= _viewportSize.width
+        ? (_viewportSize.width - bounds.width * scale) / 2 - bounds.left * scale
+        : 24.0 - bounds.left * scale;
+    final double ty = bounds.height * scale <= _viewportSize.height
+        ? (_viewportSize.height - bounds.height * scale) / 2 -
+            bounds.top * scale
+        : 24.0 - bounds.top * scale;
 
-    _transformController.value = Matrix4.identity()
-      ..translateByDouble(tx, ty, 0, 1)
-      ..scaleByDouble(scale, scale, 1, 1);
-    setState(() => _currentScale = scale);
+    setState(() {
+      _currentScale = scale;
+      _currentOffset = Offset(tx, ty);
+    });
   }
 
   /// 将画布镜头居中定位到指定员工节点。
@@ -281,16 +269,14 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     if (node == null) {
       return;
     }
-    final double scale = _currentScale.clamp(0.45, 1.4);
+    final double scale = _currentScale.clamp(0.45, 1.40);
     final Offset center = node.rect.center;
     final double tx = _viewportSize.width / 2 - center.dx * scale;
     final double ty = _viewportSize.height / 2 - center.dy * scale;
-    _transformController.value = Matrix4.identity()
-      ..translateByDouble(tx, ty, 0, 1)
-      ..scaleByDouble(scale, scale, 1, 1);
-    if ((scale - _currentScale).abs() > 0.001) {
-      setState(() => _currentScale = scale);
-    }
+    setState(() {
+      _currentScale = scale;
+      _currentOffset = Offset(tx, ty);
+    });
   }
 
   /// 一键整理画布：清除所有手动自由位置，按左到右层级算法平滑重排并适应窗口。
@@ -299,7 +285,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   void _tidyUpLayout() {
     setState(() {
       _customPositions.clear();
-      _lastLayoutSignature = '';
+      _layoutVersion += 1;
     });
     _syncLayout(context.read<AppState>().forest, animate: true);
     WidgetsBinding.instance.addPostFrameCallback((_) => _fitToScreen());
@@ -385,6 +371,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
             } else {
               _collapsedIds.add(node.employee.id);
             }
+            _layoutVersion += 1;
           });
           return;
         }
@@ -414,7 +401,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   void _onPanStart(DragStartDetails details) {
     final AppState appState = context.read<AppState>();
     final Offset canvasPt = _toCanvasPoint(details.localPosition);
-    _lastPanViewportPos = details.localPosition;
 
     if (_toolMode == CanvasToolMode.pen && appState.isAdmin) {
       final hit = _hitTestNodePort(canvasPt);
@@ -477,13 +463,12 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// @returns 无返回值。
   void _onPanUpdate(DragUpdateDetails details) {
     final Offset canvasPt = _toCanvasPoint(details.localPosition);
-    final Offset viewportDelta = _lastPanViewportPos == null
-        ? details.delta
-        : details.localPosition - _lastPanViewportPos!;
-    _lastPanViewportPos = details.localPosition;
+    final Offset viewportDelta = details.delta;
 
     if (_panningBlankCanvas) {
-      _panViewportBy(viewportDelta);
+      setState(() {
+        _currentOffset = _currentOffset + viewportDelta;
+      });
       return;
     }
 
@@ -493,6 +478,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
         final Offset canvasDelta = viewportDelta / _currentScale;
         setState(() {
           _customPositions[_draggingNodeId!] = cur + canvasDelta;
+          _layoutVersion += 1;
           _syncLayout(context.read<AppState>().forest, animate: false);
         });
       }
@@ -579,7 +565,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     setState(() {
       _draggingNodeId = null;
       _panningBlankCanvas = false;
-      _lastPanViewportPos = null;
       _penPreview = null;
       _isErasingDrag = false;
       _eraserTrail.clear();
@@ -762,6 +747,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       if (_focusedRootId != null && path.isNotEmpty) {
         _focusedRootId = path.first.id;
       }
+      _layoutVersion += 1;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _focusCameraOnNode(target.id);
@@ -801,6 +787,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       _showTraversalDrawer = true;
       _collapsedIds.clear();
       _focusedRootId = null;
+      _layoutVersion += 1;
       _traversalFlatSequence = flat;
       if (_traversalStepIndex < 0 || _traversalStepIndex >= flat.length - 1) {
         _traversalStepIndex = 0;
@@ -851,6 +838,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       _showTraversalDrawer = true;
       _collapsedIds.clear();
       _focusedRootId = null;
+      _layoutVersion += 1;
       _traversalPlaying = false;
       _traversalFlatSequence = flat;
       _traversalStepIndex = (_traversalStepIndex + 1) % flat.length;
@@ -1002,7 +990,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                       label: '全部组织树（${forest.roots.length} 棵）',
                       selected: _focusedRootId == null,
                       onPressed: () {
-                        setState(() => _focusedRootId = null);
+                        setState(() {
+                          _focusedRootId = null;
+                          _layoutVersion += 1;
+                        });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           _fitToScreen();
                         });
@@ -1014,7 +1005,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                         label: '${root.name}（${root.department}）',
                         selected: _focusedRootId == root.id,
                         onPressed: () {
-                          setState(() => _focusedRootId = root.id);
+                          setState(() {
+                            _focusedRootId = root.id;
+                            _layoutVersion += 1;
+                          });
                           WidgetsBinding.instance.addPostFrameCallback((_) {
                             _fitToScreen();
                           });
@@ -1081,8 +1075,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                   label: _hideResigned ? '已隐藏离职' : '显示离职',
                   icon: Icons.person_off_outlined,
                   selected: _hideResigned,
-                  onPressed: () =>
-                      setState(() => _hideResigned = !_hideResigned),
+                  onPressed: () => setState(() {
+                    _hideResigned = !_hideResigned;
+                    _layoutVersion += 1;
+                  }),
                 ),
                 AppToolPill(
                   label: _showTraversalDrawer ? '收起遍历' : '遍历演示',
@@ -1136,46 +1132,30 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                               }
                             },
                             child: GestureDetector(
+                              key: const ValueKey<String>('org_tree_canvas'),
                               behavior: HitTestBehavior.opaque,
+                              dragStartBehavior: DragStartBehavior.down,
                               onTapUp: _onTapCanvas,
                               onDoubleTap: _fitToScreen,
                               onPanStart: _onPanStart,
                               onPanUpdate: _onPanUpdate,
                               onPanEnd: _onPanEnd,
-                              child: InteractiveViewer(
-                                transformationController: _transformController,
-                                constrained: false,
-                                boundaryMargin: const EdgeInsets.all(2400),
-                                minScale: 0.20,
-                                maxScale: 2.00,
-                                // 禁用滚轮与手势自带拖拽/缩放，完全由可控滑块与自定义拖拽接管。
-                                panEnabled: false,
-                                scaleEnabled: false,
-                                child: AnimatedBuilder(
-                                  animation: _layoutAnimController,
-                                  builder: (BuildContext ctx, Widget? _) {
-                                    final double t = Curves.easeOutCubic
-                                        .transform(_layoutAnimController.value);
-                                    final ForestLayout frameLayout =
-                                        ForestLayout.lerp(
-                                      _previousLayout,
-                                      _targetLayout,
-                                      t,
-                                    );
-                                    final Size canvasSize = Size(
-                                      math.max(
-                                        frameLayout.bounds.right + 200,
-                                        1400,
-                                      ),
-                                      math.max(
-                                        frameLayout.bounds.bottom + 200,
-                                        900,
-                                      ),
-                                    );
-                                    return CustomPaint(
-                                      size: canvasSize,
+                              child: AnimatedBuilder(
+                                animation: _layoutAnimController,
+                                builder: (BuildContext ctx, Widget? _) {
+                                  final double t = Curves.easeOutCubic
+                                      .transform(_layoutAnimController.value);
+                                  final ForestLayout frameLayout =
+                                      ForestLayout.lerp(
+                                    _previousLayout,
+                                    _targetLayout,
+                                    t,
+                                  );
+                                  return SizedBox.expand(
+                                    child: CustomPaint(
                                       painter: OrgTreePainter(
                                         layout: frameLayout,
+                                        transform: _buildTransformMatrix(),
                                         colorScheme: colors,
                                         fontFamily: unifiedFontFamily,
                                         lineStyle: _lineStyle,
@@ -1193,90 +1173,112 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                         eraserHoverChildId: _eraserHoverChildId,
                                         eraserTrail: _eraserTrail,
                                       ),
-                                    );
-                                  },
-                                ),
+                                    ),
+                                  );
+                                },
                               ),
                             ),
                           ),
 
-                          // 左下角：可控缩放滑块 + 按钮 + 操作提示（无滚轮跳变）
+                          // 左下角：可控缩放滑块 + 按钮 + 操作提示（自适应窄屏防溢出）
                           Positioned(
-                            left: 14,
+                            left: 12,
+                            right: appState.isAdmin ? 84 : 12,
                             bottom: 14,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colors.surfaceContainerHigh
-                                    .withValues(alpha: 0.92),
-                                borderRadius: StyleString.pillRadius,
-                                border: Border.all(
-                                  color: colors.outlineVariant
-                                      .withValues(alpha: 0.5),
+                            child: Align(
+                              alignment: Alignment.bottomLeft,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceContainerHigh
+                                        .withValues(alpha: 0.92),
+                                    borderRadius: StyleString.pillRadius,
+                                    border: Border.all(
+                                      color: colors.outlineVariant
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        key: const ValueKey<String>(
+                                          'zoom_out_btn',
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                        tooltip: '缩小',
+                                        icon: const Icon(
+                                          Icons.remove_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: () =>
+                                            _setZoomScale(_currentScale - 0.1),
+                                      ),
+                                      SizedBox(
+                                        width: 120,
+                                        child: Slider(
+                                          key: const ValueKey<String>(
+                                            'zoom_slider',
+                                          ),
+                                          min: 0.20,
+                                          max: 2.00,
+                                          value:
+                                              _currentScale.clamp(0.20, 2.00),
+                                          onChanged: _setZoomScale,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        key: const ValueKey<String>(
+                                          'zoom_in_btn',
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                        tooltip: '放大',
+                                        icon: const Icon(
+                                          Icons.add_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: () =>
+                                            _setZoomScale(_currentScale + 0.1),
+                                      ),
+                                      Text(
+                                        '${(_currentScale * 100).round()}%',
+                                        key: const ValueKey<String>(
+                                          'zoom_percent_text',
+                                        ),
+                                        style: textTheme.labelMedium?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      AppToolPill(
+                                        label: '适应窗口',
+                                        icon: Icons.fit_screen_outlined,
+                                        onPressed: _fitToScreen,
+                                      ),
+                                      if (_viewportSize.width >= 680) ...[
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          switch (_toolMode) {
+                                            CanvasToolMode.move =>
+                                              '按住节点自由移动 · 拖动空白平移画布',
+                                            CanvasToolMode.pen =>
+                                              '按住节点左侧(子)拖至目标右侧(父)新建父子连线',
+                                            CanvasToolMode.eraser =>
+                                              '鼠标划过连线即可擦除父子关系',
+                                          },
+                                          style: textTheme.labelSmall?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    tooltip: '缩小',
-                                    icon: const Icon(
-                                      Icons.remove_rounded,
-                                      size: 18,
-                                    ),
-                                    onPressed: () =>
-                                        _setZoomScale(_currentScale - 0.1),
-                                  ),
-                                  SizedBox(
-                                    width: 130,
-                                    child: Slider(
-                                      min: 0.20,
-                                      max: 2.00,
-                                      value: _currentScale.clamp(0.20, 2.00),
-                                      onChanged: _setZoomScale,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    tooltip: '放大',
-                                    icon: const Icon(
-                                      Icons.add_rounded,
-                                      size: 18,
-                                    ),
-                                    onPressed: () =>
-                                        _setZoomScale(_currentScale + 0.1),
-                                  ),
-                                  Text(
-                                    '${(_currentScale * 100).round()}%',
-                                    style: textTheme.labelMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  AppToolPill(
-                                    label: '适应窗口',
-                                    icon: Icons.fit_screen_outlined,
-                                    onPressed: _fitToScreen,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Text(
-                                    switch (_toolMode) {
-                                      CanvasToolMode.move =>
-                                        '按住节点自由移动 · 拖动空白平移画布',
-                                      CanvasToolMode.pen =>
-                                        '按住节点左侧(子)拖至目标右侧(父)新建父子连线',
-                                      CanvasToolMode.eraser =>
-                                        '鼠标划过连线即可擦除父子关系',
-                                    },
-                                    style: textTheme.labelSmall?.copyWith(
-                                      color: colors.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
                               ),
                             ),
                           ),

@@ -107,6 +107,9 @@ class OrgTreePainter extends CustomPainter {
   /// 当前帧要绘制的森林布局（支持平滑插值）。
   final ForestLayout layout;
 
+  /// 画布视口变换矩阵（统一由 [OrgTreeCanvasPage] 控制平移与缩放）。
+  final Matrix4 transform;
+
   /// 当前上下文的主题颜色方案。
   final ColorScheme colorScheme;
 
@@ -168,6 +171,7 @@ class OrgTreePainter extends CustomPainter {
   /// @param eraserTrail 橡皮擦轨迹点集合。
   const OrgTreePainter({
     required this.layout,
+    required this.transform,
     required this.colorScheme,
     required this.fontFamily,
     required this.lineStyle,
@@ -288,8 +292,28 @@ class OrgTreePainter extends CustomPainter {
   /// @returns 无返回值。
   @override
   void paint(Canvas canvas, Size size) {
-    _paintEdges(canvas);
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.transform(transform.storage);
+
+    // 计算当前视口对应的画布逻辑可见区域，实现视口外节点/连线零绘制裁剪。
+    final double scale = transform.storage[0].abs().clamp(0.05, 10.0);
+    final Offset topLeft = Offset(
+      -transform.storage[12] / scale,
+      -transform.storage[13] / scale,
+    );
+    final Rect visibleRect = Rect.fromLTWH(
+      topLeft.dx,
+      topLeft.dy,
+      size.width / scale,
+      size.height / scale,
+    ).inflate(120);
+
+    _paintEdges(canvas, visibleRect);
     for (final TreeNodeLayout node in layout.nodes) {
+      if (!node.rect.overlaps(visibleRect)) {
+        continue;
+      }
       _paintNodeCard(canvas, node);
     }
     if (penPreview != null) {
@@ -298,13 +322,16 @@ class OrgTreePainter extends CustomPainter {
     if (eraserTrail.length >= 2) {
       _paintEraserTrail(canvas);
     }
+
+    canvas.restore();
   }
 
-  /// 绘制全部从左到右父子连线，支持路径高亮与橡皮擦危险红高亮。
+  /// 绘制全部从左到右父子连线，跳过完全在视口外的连线以提升缩放/平移帧率。
   ///
   /// @param canvas 绘制画布。
+  /// @param visibleRect 当前画布逻辑可见区域。
   /// @returns 无返回值。
-  void _paintEdges(Canvas canvas) {
+  void _paintEdges(Canvas canvas, Rect visibleRect) {
     final Paint normalPaint = Paint()
       ..color = colorScheme.outlineVariant
       ..strokeWidth = 1.8
@@ -324,6 +351,10 @@ class OrgTreePainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
 
     for (final TreeEdgeLayout edge in layout.edges) {
+      final Rect edgeBounds = Rect.fromPoints(edge.start, edge.end).inflate(48);
+      if (!edgeBounds.overlaps(visibleRect)) {
+        continue;
+      }
       final bool isErasing = eraserHoverChildId == edge.childId;
       final bool isPathHighlighted =
           highlightedPathIds.contains(edge.parentId) &&
@@ -726,6 +757,42 @@ class OrgTreePainter extends CustomPainter {
     }
   }
 
+  /// 有界文本排版缓存，避免在拖拽/平移/缩放帧中重复执行 TextPainter.layout()。
+  static final Map<String, TextPainter> _textLayoutCache =
+      <String, TextPainter>{};
+
+  /// 获取或构建已排版完成的 [TextPainter] 实例。
+  ///
+  /// @param text 文本内容。
+  /// @param style 文本样式。
+  /// @param maxWidth 最大允许宽度。
+  /// @returns 排版完毕的 [TextPainter]。
+  static TextPainter _obtainTextPainter({
+    required String text,
+    required TextStyle style,
+    required double maxWidth,
+  }) {
+    final double clampedWidth = math.max(10, maxWidth);
+    final String cacheKey =
+        '$text|${style.color?.toARGB32()}|${style.fontSize}|'
+        '${style.fontWeight?.value}|${style.fontFamily}|${clampedWidth.round()}';
+    final TextPainter? cached = _textLayoutCache[cacheKey];
+    if (cached != null) {
+      return cached;
+    }
+    if (_textLayoutCache.length >= 800) {
+      _textLayoutCache.clear();
+    }
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: clampedWidth);
+    _textLayoutCache[cacheKey] = painter;
+    return painter;
+  }
+
   /// 在指定左上角位置绘制单行左对齐省略截断文本。
   ///
   /// @param canvas 绘制画布。
@@ -741,12 +808,11 @@ class OrgTreePainter extends CustomPainter {
     required double maxWidth,
     required TextStyle style,
   }) {
-    final TextPainter painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-      ellipsis: '…',
-    )..layout(maxWidth: math.max(10, maxWidth));
+    final TextPainter painter = _obtainTextPainter(
+      text: text,
+      style: style,
+      maxWidth: maxWidth,
+    );
     painter.paint(canvas, origin);
   }
 
@@ -765,12 +831,11 @@ class OrgTreePainter extends CustomPainter {
     required TextStyle style,
     double maxWidth = 120,
   }) {
-    final TextPainter painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-      ellipsis: '…',
-    )..layout(maxWidth: maxWidth);
+    final TextPainter painter = _obtainTextPainter(
+      text: text,
+      style: style,
+      maxWidth: maxWidth,
+    );
     painter.paint(
       canvas,
       Offset(center.dx - painter.width / 2, center.dy - painter.height / 2),
@@ -784,6 +849,7 @@ class OrgTreePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant OrgTreePainter oldDelegate) {
     return oldDelegate.layout != layout ||
+        oldDelegate.transform != transform ||
         oldDelegate.colorScheme != colorScheme ||
         oldDelegate.fontFamily != fontFamily ||
         oldDelegate.lineStyle != lineStyle ||
