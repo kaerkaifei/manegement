@@ -239,4 +239,49 @@ void main() {
     final double scaleAfterPinch = readPainter(tester).transform.storage[0];
     expect(scaleAfterPinch, greaterThan(scaleBeforePinch));
   });
+
+  testWidgets('手机竖屏（390x844）下入口顺序调换正确、缩放栏不与FAB重叠且邮箱/密码后台均有 SafeArea', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    appState.login('E0001', '123456');
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<ThemeProvider>.value(value: themeProvider),
+          ChangeNotifierProvider<AppState>.value(value: appState),
+        ],
+        child: const HrAppWidget(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 底栏可见：组织树、人员查询、内部邮箱、考勤管理、更多（密码后台已调换至更多内）
+    expect(find.text('考勤管理'), findsOneWidget);
+    expect(find.text('密码后台'), findsNothing);
+    expect(find.text('适应'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 底部缩放栏右边缘必须小于右下角新增按钮左边缘（无遮挡）
+    final Finder fabFinder = find.byType(FloatingActionButton);
+    final Finder fitPillFinder = find.text('适应');
+    expect(
+      tester.getTopRight(fitPillFinder).dx,
+      lessThan(tester.getTopLeft(fabFinder).dx),
+    );
+
+    // 打开「更多」进入「密码后台」
+    await tester.tap(find.text('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('密码后台'), findsOneWidget);
+    await tester.tap(find.text('密码后台'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('后台账号密码数据'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

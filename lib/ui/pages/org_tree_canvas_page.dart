@@ -81,6 +81,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
 
   /// 当前画布可视区尺寸。
   Size _viewportSize = const Size(1000, 650);
+  bool _didInitialFit = false;
 
   /// 用户手动自由拖动过的节点自定义左上角坐标映射（点击「一键整理」后清空）。
   final Map<String, Offset> _customPositions = <String, Offset>{};
@@ -1021,36 +1022,67 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
             .toSet()
         : <String>{};
 
+    final bool isNarrow = MediaQuery.sizeOf(context).width < 600;
+
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: isNarrow ? 12 : null,
         title: Text(
-          '组织树画布（${forest.roots.length} 棵树 · ${forest.totalCount} 人）',
+          isNarrow
+              ? '组织树 (${forest.roots.length}树·${forest.totalCount}人)'
+              : '组织树画布（${forest.roots.length} 棵树 · ${forest.totalCount} 人）',
+          style: isNarrow
+              ? textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)
+              : null,
         ),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: AppToolPill(
-              label: switch (appState.syncStatus) {
-                SyncStatusState.synced => '已同步',
-                SyncStatusState.syncing => '同步中',
-                SyncStatusState.unsynced => '未同步',
-              },
-              icon: switch (appState.syncStatus) {
-                SyncStatusState.synced => Icons.cloud_done_outlined,
-                SyncStatusState.syncing => Icons.cloud_sync_outlined,
-                SyncStatusState.unsynced => Icons.cloud_off_outlined,
-              },
-              selected: appState.syncStatus == SyncStatusState.synced,
-              tooltip: '离线优先：本地文本文件为主数据源，断网仍可正常使用',
-              onPressed: () {
-                showAppSnackBar(
-                  context,
-                  appState.syncStatus == SyncStatusState.synced
-                      ? '已与服务端保持同步'
-                      : '当前有本地未同步数据（可前往系统设置触发同步）',
-                );
-              },
-            ),
+            padding: const EdgeInsets.only(right: 4),
+            child: isNarrow
+                ? IconButton(
+                    tooltip: switch (appState.syncStatus) {
+                      SyncStatusState.synced => '已同步',
+                      SyncStatusState.syncing => '同步中',
+                      SyncStatusState.unsynced => '未同步（离线可用）',
+                    },
+                    icon: Icon(
+                      switch (appState.syncStatus) {
+                        SyncStatusState.synced => Icons.cloud_done_outlined,
+                        SyncStatusState.syncing => Icons.cloud_sync_outlined,
+                        SyncStatusState.unsynced => Icons.cloud_off_outlined,
+                      },
+                    ),
+                    onPressed: () {
+                      showAppSnackBar(
+                        context,
+                        appState.syncStatus == SyncStatusState.synced
+                            ? '已与服务端保持同步'
+                            : '当前有本地未同步数据（可前往系统设置触发同步）',
+                      );
+                    },
+                  )
+                : AppToolPill(
+                    label: switch (appState.syncStatus) {
+                      SyncStatusState.synced => '已同步',
+                      SyncStatusState.syncing => '同步中',
+                      SyncStatusState.unsynced => '未同步',
+                    },
+                    icon: switch (appState.syncStatus) {
+                      SyncStatusState.synced => Icons.cloud_done_outlined,
+                      SyncStatusState.syncing => Icons.cloud_sync_outlined,
+                      SyncStatusState.unsynced => Icons.cloud_off_outlined,
+                    },
+                    selected: appState.syncStatus == SyncStatusState.synced,
+                    tooltip: '离线优先：本地文本文件为主数据源，断网仍可正常使用',
+                    onPressed: () {
+                      showAppSnackBar(
+                        context,
+                        appState.syncStatus == SyncStatusState.synced
+                            ? '已与服务端保持同步'
+                            : '当前有本地未同步数据（可前往系统设置触发同步）',
+                      );
+                    },
+                  ),
           ),
           if (appState.isAdmin) ...[
             IconButton(
@@ -1087,21 +1119,21 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       ),
       body: Column(
         children: [
-          // 顶部工具栏
+          // 顶部工具栏（窄屏手机使用双行：搜索行 + 单行横向滚动按钮条，避免占满半屏）
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 10 : 12,
+              vertical: isNarrow ? 6 : 8,
+            ),
             decoration: BoxDecoration(
               border: Border(
                 bottom: BorderSide(color: colors.outlineVariant),
               ),
             ),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                SizedBox(
-                  width: 210,
+            child: Builder(
+              builder: (BuildContext ctx) {
+                final Widget searchBox = SizedBox(
+                  width: isNarrow ? null : 210,
                   height: StyleString.toolbarButtonHeight,
                   child: TextField(
                     key: const ValueKey<String>('org_tree_search_field'),
@@ -1127,101 +1159,151 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                 _onSearchQueryChanged('');
                               },
                             ),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 10),
                       border: OutlineInputBorder(
                         borderRadius: StyleString.pillRadius,
                       ),
                     ),
                   ),
-                ),
-                if (_searchMatches.isNotEmpty)
-                  AppToolPill(
-                    label: '${_searchCursor + 1}/${_searchMatches.length}',
-                    icon: Icons.navigate_next_rounded,
-                    selected: true,
-                    tooltip: '跳转到下一个同名/模糊命中节点',
-                    onPressed: () => _jumpToSearchMatch(_searchCursor + 1),
-                  ),
+                );
 
-                if (appState.isAdmin) ...[
+                final List<Widget> actionPills = <Widget>[
+                  if (appState.isAdmin) ...[
+                    AppToolPill(
+                      label: '移动',
+                      icon: Icons.open_with_rounded,
+                      selected: _toolMode == CanvasToolMode.move,
+                      tooltip: '移动模式：按住节点自由拖动位置，拖动空白平移画布',
+                      onPressed: () =>
+                          setState(() => _toolMode = CanvasToolMode.move),
+                    ),
+                    AppToolPill(
+                      label: '画笔',
+                      icon: Icons.edit_rounded,
+                      selected: _toolMode == CanvasToolMode.pen,
+                      tooltip: '画笔模式：按住节点 P 端口拖向目标节点 C 端口建立父子关系',
+                      onPressed: () =>
+                          setState(() => _toolMode = CanvasToolMode.pen),
+                    ),
+                    AppToolPill(
+                      label: '橡皮擦',
+                      icon: Icons.cleaning_services_outlined,
+                      selected: _toolMode == CanvasToolMode.eraser,
+                      tooltip: '橡皮擦模式：划过线条即可解除两端父子关系',
+                      onPressed: () =>
+                          setState(() => _toolMode = CanvasToolMode.eraser),
+                    ),
+                  ],
                   AppToolPill(
-                    label: '移动',
-                    icon: Icons.open_with_rounded,
-                    selected: _toolMode == CanvasToolMode.move,
-                    tooltip: '移动模式：按住节点自由拖动位置，拖动空白平移画布',
-                    onPressed: () =>
-                        setState(() => _toolMode = CanvasToolMode.move),
+                    label: '展开全部节点',
+                    icon: Icons.unfold_more_rounded,
+                    tooltip: '一键展开所有层级节点',
+                    onPressed: _expandAllNodes,
                   ),
                   AppToolPill(
-                    label: '画笔',
-                    icon: Icons.edit_rounded,
-                    selected: _toolMode == CanvasToolMode.pen,
-                    tooltip: '画笔模式：按住节点 P 端口拖向目标节点 C 端口建立父子关系',
-                    onPressed: () =>
-                        setState(() => _toolMode = CanvasToolMode.pen),
+                    label: _layoutDirection.label,
+                    icon: _layoutDirection == TreeLayoutDirection.leftToRight
+                        ? Icons.swap_horiz_rounded
+                        : Icons.swap_vert_rounded,
+                    selected:
+                        _layoutDirection == TreeLayoutDirection.topToBottom,
+                    tooltip: '切换组织树为左右排布或上下排布',
+                    onPressed: () {
+                      setState(() {
+                        _layoutDirection =
+                            _layoutDirection == TreeLayoutDirection.leftToRight
+                                ? TreeLayoutDirection.topToBottom
+                                : TreeLayoutDirection.leftToRight;
+                        _customPositions.clear();
+                        _layoutVersion += 1;
+                      });
+                      _syncLayout(forest, animate: true);
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        _fitToScreen();
+                      });
+                    },
                   ),
                   AppToolPill(
-                    label: '橡皮擦',
-                    icon: Icons.cleaning_services_outlined,
-                    selected: _toolMode == CanvasToolMode.eraser,
-                    tooltip: '橡皮擦模式：划过线条即可解除两端父子关系',
-                    onPressed: () =>
-                        setState(() => _toolMode = CanvasToolMode.eraser),
+                    label: '一键整理',
+                    icon: Icons.auto_fix_high_rounded,
+                    tooltip: '重置手动移动位置，使全部节点整齐有序排布',
+                    onPressed: _tidyUpLayout,
                   ),
-                ],
-
-                AppToolPill(
-                  label: '展开全部节点',
-                  icon: Icons.unfold_more_rounded,
-                  tooltip: '一键展开所有层级节点',
-                  onPressed: _expandAllNodes,
-                ),
-                AppToolPill(
-                  label: _layoutDirection.label,
-                  icon: _layoutDirection == TreeLayoutDirection.leftToRight
-                      ? Icons.swap_horiz_rounded
-                      : Icons.swap_vert_rounded,
-                  selected: _layoutDirection == TreeLayoutDirection.topToBottom,
-                  tooltip: '切换组织树为左右排布或上下排布',
-                  onPressed: () {
-                    setState(() {
-                      _layoutDirection =
-                          _layoutDirection == TreeLayoutDirection.leftToRight
-                              ? TreeLayoutDirection.topToBottom
-                              : TreeLayoutDirection.leftToRight;
-                      _customPositions.clear();
+                  AppToolPill(
+                    label: _hideResigned ? '已隐藏离职' : '显示离职',
+                    icon: Icons.person_off_outlined,
+                    selected: _hideResigned,
+                    onPressed: () => setState(() {
+                      _hideResigned = !_hideResigned;
                       _layoutVersion += 1;
-                    });
-                    _syncLayout(forest, animate: true);
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      _fitToScreen();
-                    });
-                  },
-                ),
-                AppToolPill(
-                  label: '一键整理',
-                  icon: Icons.auto_fix_high_rounded,
-                  tooltip: '重置手动移动位置，使全部节点整齐有序排布',
-                  onPressed: _tidyUpLayout,
-                ),
-                AppToolPill(
-                  label: _hideResigned ? '已隐藏离职' : '显示离职',
-                  icon: Icons.person_off_outlined,
-                  selected: _hideResigned,
-                  onPressed: () => setState(() {
-                    _hideResigned = !_hideResigned;
-                    _layoutVersion += 1;
-                  }),
-                ),
-                AppToolPill(
-                  label: _showTraversalDrawer ? '收起遍历' : '遍历演示',
-                  icon: Icons.play_circle_outline_rounded,
-                  selected: _showTraversalDrawer,
-                  onPressed: () => setState(
-                    () => _showTraversalDrawer = !_showTraversalDrawer,
+                    }),
                   ),
-                ),
-              ],
+                  AppToolPill(
+                    label: _showTraversalDrawer ? '收起遍历' : '遍历演示',
+                    icon: Icons.play_circle_outline_rounded,
+                    selected: _showTraversalDrawer,
+                    onPressed: () => setState(
+                      () => _showTraversalDrawer = !_showTraversalDrawer,
+                    ),
+                  ),
+                ];
+
+                if (isNarrow) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: searchBox),
+                          if (_searchMatches.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            AppToolPill(
+                              label:
+                                  '${_searchCursor + 1}/${_searchMatches.length}',
+                              icon: Icons.navigate_next_rounded,
+                              selected: true,
+                              onPressed: () =>
+                                  _jumpToSearchMatch(_searchCursor + 1),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (int i = 0; i < actionPills.length; i++) ...[
+                              if (i > 0) const SizedBox(width: 6),
+                              actionPills[i],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    searchBox,
+                    if (_searchMatches.isNotEmpty)
+                      AppToolPill(
+                        label: '${_searchCursor + 1}/${_searchMatches.length}',
+                        icon: Icons.navigate_next_rounded,
+                        selected: true,
+                        tooltip: '跳转到下一个同名/模糊命中节点',
+                        onPressed: () => _jumpToSearchMatch(_searchCursor + 1),
+                      ),
+                    ...actionPills,
+                  ],
+                );
+              },
             ),
           ),
 
@@ -1236,6 +1318,15 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                         constraints.maxWidth,
                         constraints.maxHeight,
                       );
+                      if (!_didInitialFit &&
+                          _targetLayout.nodes.isNotEmpty &&
+                          constraints.maxWidth > 0 &&
+                          constraints.maxHeight > 0) {
+                        _didInitialFit = true;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          _fitToScreen();
+                        });
+                      }
                       return Stack(
                         children: [
                           MouseRegion(
@@ -1411,19 +1502,22 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                               ),
                             ),
 
-                          // 左下角：可控缩放滑块 + 按钮 + 操作提示（自适应窄屏防溢出）
+                          // 左下角：可控缩放滑块 + 按钮 + 操作提示（窄屏手机紧凑防裁切）
                           Positioned(
-                            left: 12,
-                            right: appState.isAdmin ? 84 : 12,
-                            bottom: 14,
+                            left: isNarrow ? 8 : 12,
+                            right: appState.isAdmin
+                                ? (isNarrow ? 76 : 84)
+                                : (isNarrow ? 8 : 12),
+                            bottom: isNarrow ? 12 : 14,
                             child: Align(
                               alignment: Alignment.bottomLeft,
-                              child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.bottomLeft,
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: isNarrow ? 6 : 10,
+                                    vertical: isNarrow ? 3 : 6,
                                   ),
                                   decoration: BoxDecoration(
                                     color: colors.surfaceContainerHigh
@@ -1442,6 +1536,11 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                           'zoom_out_btn',
                                         ),
                                         visualDensity: VisualDensity.compact,
+                                        padding: EdgeInsets.zero,
+                                        constraints: BoxConstraints.tightFor(
+                                          width: isNarrow ? 30 : 34,
+                                          height: isNarrow ? 30 : 34,
+                                        ),
                                         tooltip: '缩小',
                                         icon: const Icon(
                                           Icons.remove_rounded,
@@ -1451,16 +1550,34 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                             _setZoomScale(_currentScale - 0.1),
                                       ),
                                       SizedBox(
-                                        width: 120,
-                                        child: Slider(
-                                          key: const ValueKey<String>(
-                                            'zoom_slider',
+                                        width: isNarrow ? 76 : 120,
+                                        child: SliderTheme(
+                                          data: SliderTheme.of(context)
+                                              .copyWith(
+                                            trackHeight: isNarrow ? 3 : 4,
+                                            thumbShape:
+                                                RoundSliderThumbShape(
+                                              enabledThumbRadius:
+                                                  isNarrow ? 7 : 9,
+                                            ),
+                                            overlayShape:
+                                                RoundSliderOverlayShape(
+                                              overlayRadius:
+                                                  isNarrow ? 14 : 18,
+                                            ),
                                           ),
-                                          min: 0.20,
-                                          max: 2.00,
-                                          value:
-                                              _currentScale.clamp(0.20, 2.00),
-                                          onChanged: _setZoomScale,
+                                          child: Slider(
+                                            key: const ValueKey<String>(
+                                              'zoom_slider',
+                                            ),
+                                            min: 0.20,
+                                            max: 2.00,
+                                            value: _currentScale.clamp(
+                                              0.20,
+                                              2.00,
+                                            ),
+                                            onChanged: _setZoomScale,
+                                          ),
                                         ),
                                       ),
                                       IconButton(
@@ -1468,6 +1585,11 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                           'zoom_in_btn',
                                         ),
                                         visualDensity: VisualDensity.compact,
+                                        padding: EdgeInsets.zero,
+                                        constraints: BoxConstraints.tightFor(
+                                          width: isNarrow ? 30 : 34,
+                                          height: isNarrow ? 30 : 34,
+                                        ),
                                         tooltip: '放大',
                                         icon: const Icon(
                                           Icons.add_rounded,
@@ -1485,9 +1607,9 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                           fontWeight: FontWeight.w600,
                                         ),
                                       ),
-                                      const SizedBox(width: 8),
+                                      const SizedBox(width: 6),
                                       AppToolPill(
-                                        label: '适应窗口',
+                                        label: isNarrow ? '适应' : '适应窗口',
                                         icon: Icons.fit_screen_outlined,
                                         onPressed: _fitToScreen,
                                       ),

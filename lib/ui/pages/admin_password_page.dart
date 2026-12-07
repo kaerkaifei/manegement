@@ -148,9 +148,15 @@ class _AdminPasswordPageState extends State<AdminPasswordPage> {
     }
     final Map<String, String> dirtyMap = _collectDirtyChanges();
 
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          MediaQuery.sizeOf(context).width < 600 ? 10 : 20,
+          16,
+          16,
+        ),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Wrap(
@@ -406,6 +412,7 @@ class _AdminPasswordPageState extends State<AdminPasswordPage> {
                   ),
           ),
         ],
+      ),
       ),
     );
   }

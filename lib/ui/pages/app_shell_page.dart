@@ -97,16 +97,16 @@ class _AppShellPageState extends State<AppShellPage> {
           showMailBadge: true,
         ),
         _ShellDestination(
-          label: '密码后台',
-          icon: Icons.admin_panel_settings_outlined,
-          selectedIcon: Icons.admin_panel_settings,
-          page: AdminPasswordPage(),
-        ),
-        _ShellDestination(
           label: '考勤管理',
           icon: Icons.fact_check_outlined,
           selectedIcon: Icons.fact_check,
           page: AttendancePage(),
+        ),
+        _ShellDestination(
+          label: '密码后台',
+          icon: Icons.admin_panel_settings_outlined,
+          selectedIcon: Icons.admin_panel_settings,
+          page: AdminPasswordPage(),
         ),
         _ShellDestination(
           label: '我的信息',

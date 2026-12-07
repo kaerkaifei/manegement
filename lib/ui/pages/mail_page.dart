@@ -345,9 +345,15 @@ class _MailPageState extends State<MailPage>
         .where((Employee e) => e.isAdmin && e.id != appState.currentUser?.id)
         .firstOrNull;
 
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          MediaQuery.sizeOf(context).width < 600 ? 10 : 20,
+          16,
+          16,
+        ),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Wrap(
@@ -457,6 +463,7 @@ class _MailPageState extends State<MailPage>
             ),
           ),
         ],
+      ),
       ),
     );
   }
