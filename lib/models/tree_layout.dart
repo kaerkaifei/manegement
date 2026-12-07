@@ -3,7 +3,22 @@ import 'dart:ui';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/organization_forest.dart';
 
-/// 单个组织树节点在画布逻辑坐标系中的布局数据（从左到右层级排布）。
+/// 组织树画布排布方向枚举（从左到右 / 从上到下）。
+enum TreeLayoutDirection {
+  /// 从左到右（根节点在左，子孙向右展开）。
+  leftToRight,
+
+  /// 从上到下（根节点在上，子孙向下展开）。
+  topToBottom;
+
+  /// 获取简体中文标签。
+  String get label => switch (this) {
+        TreeLayoutDirection.leftToRight => '排布：左右',
+        TreeLayoutDirection.topToBottom => '排布：上下',
+      };
+}
+
+/// 单个组织树节点在画布逻辑坐标系中的布局数据（支持从左到右与从上到下排布）。
 class TreeNodeLayout {
   /// 对应的员工实体。
   final Employee employee;
@@ -11,7 +26,7 @@ class TreeNodeLayout {
   /// 节点卡片在画布逻辑坐标中的矩形区域。
   final Rect rect;
 
-  /// 节点所在层级深度（根节点为 0，自左向右递增）。
+  /// 节点所在层级深度（根节点为 0）。
   final int depth;
 
   /// 当前节点折叠后被隐藏的后代总人数（未折叠时为 0）。
@@ -26,15 +41,10 @@ class TreeNodeLayout {
   /// 在父节点下的可见兄弟序号（从 0 开始）。
   final int siblingIndex;
 
+  /// 所属排布方向。
+  final TreeLayoutDirection direction;
+
   /// 构造节点布局快照。
-  ///
-  /// @param employee 员工对象。
-  /// @param rect 逻辑矩形区域。
-  /// @param depth 层级深度。
-  /// @param hiddenSubtreeCount 被折叠隐藏的人数。
-  /// @param totalDirectChildCount 直接下属数。
-  /// @param treeRootId 所属树根 id。
-  /// @param siblingIndex 兄弟序号。
   const TreeNodeLayout({
     required this.employee,
     required this.rect,
@@ -43,44 +53,71 @@ class TreeNodeLayout {
     required this.totalDirectChildCount,
     required this.treeRootId,
     required this.siblingIndex,
+    this.direction = TreeLayoutDirection.leftToRight,
   });
 
-  /// 节点左侧连接端口中心（指向父亲 / 上司）。
-  ///
-  /// @returns 左侧中心点坐标。
+  /// 节点左侧连接端口中心。
   Offset get leftPortCenter => Offset(rect.left, rect.center.dy);
 
-  /// 节点右侧连接端口中心（指向儿子 / 下属）。
-  ///
-  /// @returns 右侧中心点坐标。
+  /// 节点右侧连接端口中心。
   Offset get rightPortCenter => Offset(rect.right, rect.center.dy);
 
+  /// 节点顶部连接端口中心（上下排布时指向父亲）。
+  Offset get topPortCenter => Offset(rect.center.dx, rect.top);
+
+  /// 节点底部连接端口中心（上下排布时指向儿子）。
+  Offset get bottomPortCenter => Offset(rect.center.dx, rect.bottom);
+
+  /// 当前排布方向下指向父亲（P）的连接端口中心。
+  Offset get parentPortCenter => direction == TreeLayoutDirection.leftToRight
+      ? leftPortCenter
+      : topPortCenter;
+
+  /// 当前排布方向下指向儿子（C）的连接端口中心。
+  Offset get childPortCenter => direction == TreeLayoutDirection.leftToRight
+      ? rightPortCenter
+      : bottomPortCenter;
+
   /// 左侧端口热区（供画笔连线点击或拖放命中）。
-  ///
-  /// @returns 左侧端口交互热区矩形。
   Rect get leftPortHitRect => Rect.fromCenter(
         center: leftPortCenter,
-        width: 34,
-        height: 44,
+        width: 44,
+        height: 46,
       );
 
   /// 右侧端口热区（供画笔连线点击或拖放命中）。
-  ///
-  /// @returns 右侧端口交互热区矩形。
   Rect get rightPortHitRect => Rect.fromCenter(
         center: rightPortCenter,
-        width: 34,
-        height: 44,
+        width: 44,
+        height: 46,
       );
 
-  /// 节点折叠/展开按钮的命中热区（位于节点卡片右侧中点）。
-  ///
-  /// @returns 折叠按钮的逻辑矩形热区。
-  Rect get collapseButtonRect => Rect.fromCenter(
-        center: Offset(rect.right, rect.center.dy),
-        width: 34,
-        height: 22,
+  /// 当前排布方向下 P（父）端口热区。
+  Rect get parentPortHitRect => Rect.fromCenter(
+        center: parentPortCenter,
+        width: 46,
+        height: 46,
       );
+
+  /// 当前排布方向下 C（子）端口热区。
+  Rect get childPortHitRect => Rect.fromCenter(
+        center: childPortCenter,
+        width: 46,
+        height: 46,
+      );
+
+  /// 节点折叠/展开按钮的命中热区。
+  Rect get collapseButtonRect => direction == TreeLayoutDirection.leftToRight
+      ? Rect.fromCenter(
+          center: Offset(rect.right, rect.center.dy),
+          width: 34,
+          height: 24,
+        )
+      : Rect.fromCenter(
+          center: Offset(rect.center.dx, rect.bottom),
+          width: 36,
+          height: 24,
+        );
 
   /// 节点右上角快捷「＋」新增下属按钮的命中热区。
   ///
@@ -110,6 +147,7 @@ class TreeNodeLayout {
       totalDirectChildCount: to.totalDirectChildCount,
       treeRootId: to.treeRootId,
       siblingIndex: to.siblingIndex,
+      direction: to.direction,
     );
   }
 }
@@ -199,13 +237,18 @@ class ForestLayout {
           ? TreeNodeLayout.lerp(previous, target, t)
           : TreeNodeLayout(
               employee: target.employee,
-              // 新展开节点从左侧滑出，契合从左到右树形方向。
-              rect: target.rect.shift(Offset(-28 * (1 - t), 0)),
+              // 新展开节点按当前方向滑出。
+              rect: target.rect.shift(
+                target.direction == TreeLayoutDirection.leftToRight
+                    ? Offset(-28 * (1 - t), 0)
+                    : Offset(0, -24 * (1 - t)),
+              ),
               depth: target.depth,
               hiddenSubtreeCount: target.hiddenSubtreeCount,
               totalDirectChildCount: target.totalDirectChildCount,
               treeRootId: target.treeRootId,
               siblingIndex: target.siblingIndex,
+              direction: target.direction,
             );
       interpolatedNodes.add(current);
       nodeMap[current.employee.id] = current;
@@ -220,8 +263,8 @@ class ForestLayout {
           TreeEdgeLayout(
             parentId: edge.parentId,
             childId: edge.childId,
-            start: pNode.rightPortCenter,
-            end: cNode.leftPortCenter,
+            start: pNode.childPortCenter,
+            end: cNode.parentPortCenter,
           ),
         );
       }
@@ -256,15 +299,22 @@ class ForestLayoutEngine {
   /// 森林中相邻两棵独立树之间的垂直隔离间距（72px）。
   static const double treeGap = 72;
 
+  /// 上下排布时父子层级之间的垂直间距（76px）。
+  static const double verticalLevelGap = 76;
+
+  /// 上下排布时同级兄弟子树之间的水平间距（24px）。
+  static const double horizontalSiblingGap = 24;
+
   /// 画布外围安全留白（60px）。
   static const double canvasPadding = 60;
 
-  /// 计算整片森林或指定单棵组织树的从左到右画布布局。
+  /// 计算整片森林的画布布局（支持从左到右与从上到下）。
   ///
   /// @param forest 内存组织森林结构。
   /// @param collapsedIds 已折叠节点 id 集合。
   /// @param hideResigned 是否隐藏已离职员工节点。
-  /// @param focusedRootId 仅展示某棵指定树的根 id；传 null 时垂直并列展示森林全部树。
+  /// @param focusedRootId 兼容保留参数（可为 null）。
+  /// @param direction 排布方向（默认从左到右）。
   /// @param customPositions 用户手动自由拖动后的自定义节点左上角坐标覆盖映射。
   /// @returns 包含节点、连线与包围盒的 [ForestLayout]。
   static ForestLayout compute({
@@ -272,6 +322,7 @@ class ForestLayoutEngine {
     Set<String> collapsedIds = const <String>{},
     bool hideResigned = false,
     String? focusedRootId,
+    TreeLayoutDirection direction = TreeLayoutDirection.leftToRight,
     Map<String, Offset> customPositions = const <String, Offset>{},
   }) {
     final List<Employee> targetRoots = focusedRootId != null &&
@@ -333,21 +384,40 @@ class ForestLayoutEngine {
       return h;
     }
 
+    final Map<String, double> subtreeWidthCache = <String, double>{};
+
+    /// 自底向上测算每棵子树的最小无重叠水平占用宽度（上下排布使用）。
+    double measureWidth(Employee node, Set<String> visited) {
+      if (subtreeWidthCache.containsKey(node.id)) {
+        return subtreeWidthCache[node.id]!;
+      }
+      if (!visited.add(node.id)) {
+        return nodeWidth;
+      }
+      final List<Employee> children = visibleChildrenOf(node.id);
+      if (children.isEmpty || collapsedIds.contains(node.id)) {
+        subtreeWidthCache[node.id] = nodeWidth;
+        return nodeWidth;
+      }
+      double total = 0;
+      for (int i = 0; i < children.length; i++) {
+        if (i > 0) {
+          total += horizontalSiblingGap;
+        }
+        total += measureWidth(children[i], visited);
+      }
+      final double w = math.max(nodeWidth, total);
+      subtreeWidthCache[node.id] = w;
+      return w;
+    }
+
     final List<TreeNodeLayout> nodes = <TreeNodeLayout>[];
     final Map<String, TreeNodeLayout> nodeById = <String, TreeNodeLayout>{};
     final List<({String parentId, String childId})> pendingEdges =
         <({String parentId, String childId})>[];
 
     /// 自左向右递归分配每个节点的逻辑矩形（优先尊重用户的自由排布坐标）。
-    ///
-    /// @param node 当前摆放的员工节点。
-    /// @param topY 当前子树可用垂直区域的上边界 Y。
-    /// @param depth 层级深度（决定 X 坐标）。
-    /// @param rootId 所属树根 id。
-    /// @param siblingIndex 同级兄弟序号。
-    /// @param visited 环防护集合。
-    /// @returns 摆放完成后的 [TreeNodeLayout]。
-    TreeNodeLayout placeNode({
+    TreeNodeLayout placeNodeHorizontal({
       required Employee node,
       required double topY,
       required int depth,
@@ -376,7 +446,7 @@ class ForestLayoutEngine {
         for (int i = 0; i < children.length; i++) {
           final Employee child = children[i];
           final double childH = subtreeHeightCache[child.id] ?? nodeHeight;
-          final TreeNodeLayout childLayout = placeNode(
+          final TreeNodeLayout childLayout = placeNodeHorizontal(
             node: child,
             topY: cursorY,
             depth: depth + 1,
@@ -395,7 +465,6 @@ class ForestLayoutEngine {
         }
       }
 
-      // 若用户手动拖动过该节点，直接使用自定义坐标，允许节点自由排布在画布任意位置。
       final Offset? customPos = customPositions[node.id];
       final Rect rect = customPos != null
           ? Rect.fromLTWH(customPos.dx, customPos.dy, nodeWidth, nodeHeight)
@@ -416,6 +485,7 @@ class ForestLayoutEngine {
         totalDirectChildCount: children.length,
         treeRootId: rootId,
         siblingIndex: siblingIndex,
+        direction: TreeLayoutDirection.leftToRight,
       );
       nodes.add(layout);
       nodeById[node.id] = layout;
@@ -428,19 +498,118 @@ class ForestLayoutEngine {
       return layout;
     }
 
-    double treeCursorY = canvasPadding;
-    for (int i = 0; i < visibleRoots.length; i++) {
-      final Employee root = visibleRoots[i];
-      final double treeH = measureHeight(root, <String>{});
-      placeNode(
-        node: root,
-        topY: treeCursorY,
-        depth: 0,
-        rootId: root.id,
-        siblingIndex: i,
-        visited: <String>{},
+    /// 自上而下递归分配每个节点的逻辑矩形。
+    TreeNodeLayout placeNodeVertical({
+      required Employee node,
+      required double leftBoundX,
+      required int depth,
+      required String rootId,
+      required int siblingIndex,
+      required Set<String> visited,
+    }) {
+      final double subtreeW = subtreeWidthCache[node.id] ?? nodeWidth;
+      final List<Employee> children = visibleChildrenOf(node.id);
+      final bool isCollapsed = collapsedIds.contains(node.id);
+      final double topY = canvasPadding + depth * (nodeHeight + verticalLevelGap);
+
+      final List<TreeNodeLayout> placedChildren = <TreeNodeLayout>[];
+      double nodeCenterX = leftBoundX + subtreeW / 2;
+
+      if (children.isNotEmpty && !isCollapsed && visited.add(node.id)) {
+        double childrenTotalW = 0;
+        for (int i = 0; i < children.length; i++) {
+          if (i > 0) {
+            childrenTotalW += horizontalSiblingGap;
+          }
+          childrenTotalW += subtreeWidthCache[children[i].id] ?? nodeWidth;
+        }
+        double cursorX = leftBoundX + (subtreeW - childrenTotalW) / 2;
+
+        for (int i = 0; i < children.length; i++) {
+          final Employee child = children[i];
+          final double childW = subtreeWidthCache[child.id] ?? nodeWidth;
+          final TreeNodeLayout childLayout = placeNodeVertical(
+            node: child,
+            leftBoundX: cursorX,
+            depth: depth + 1,
+            rootId: rootId,
+            siblingIndex: i,
+            visited: visited,
+          );
+          placedChildren.add(childLayout);
+          cursorX += childW + horizontalSiblingGap;
+        }
+
+        if (placedChildren.isNotEmpty) {
+          nodeCenterX = (placedChildren.first.rect.center.dx +
+                  placedChildren.last.rect.center.dx) /
+              2;
+        }
+      }
+
+      final Offset? customPos = customPositions[node.id];
+      final Rect rect = customPos != null
+          ? Rect.fromLTWH(customPos.dx, customPos.dy, nodeWidth, nodeHeight)
+          : Rect.fromLTWH(
+              nodeCenterX - nodeWidth / 2,
+              topY,
+              nodeWidth,
+              nodeHeight,
+            );
+
+      final int hiddenCount =
+          isCollapsed ? forest.countAllDescendants(node.id) : 0;
+      final TreeNodeLayout layout = TreeNodeLayout(
+        employee: node,
+        rect: rect,
+        depth: depth,
+        hiddenSubtreeCount: hiddenCount,
+        totalDirectChildCount: children.length,
+        treeRootId: rootId,
+        siblingIndex: siblingIndex,
+        direction: TreeLayoutDirection.topToBottom,
       );
-      treeCursorY += treeH + treeGap;
+      nodes.add(layout);
+      nodeById[node.id] = layout;
+
+      for (final TreeNodeLayout childLayout in placedChildren) {
+        pendingEdges.add(
+          (parentId: node.id, childId: childLayout.employee.id),
+        );
+      }
+      return layout;
+    }
+
+    if (direction == TreeLayoutDirection.leftToRight) {
+      double treeCursorY = canvasPadding;
+      for (int i = 0; i < visibleRoots.length; i++) {
+        final Employee root = visibleRoots[i];
+        final double treeH = measureHeight(root, <String>{});
+        placeNodeHorizontal(
+          node: root,
+          topY: treeCursorY,
+          depth: 0,
+          rootId: root.id,
+          siblingIndex: i,
+          visited: <String>{},
+        );
+        treeCursorY += treeH + treeGap;
+      }
+    } else {
+      double treeCursorX = canvasPadding;
+      for (int i = 0; i < visibleRoots.length; i++) {
+        final Employee root = visibleRoots[i];
+        final double treeW = measureWidth(root, <String>{});
+        placeNodeVertical(
+          node: root,
+          leftBoundX: treeCursorX,
+          depth: 0,
+          rootId: root.id,
+          siblingIndex: i,
+          visited: <String>{},
+        );
+        treeCursorX += treeW + treeGap;
+      }
     }
 
     final List<TreeEdgeLayout> edges = <TreeEdgeLayout>[];
@@ -452,8 +621,8 @@ class ForestLayoutEngine {
           TreeEdgeLayout(
             parentId: e.parentId,
             childId: e.childId,
-            start: pNode.rightPortCenter,
-            end: cNode.leftPortCenter,
+            start: pNode.childPortCenter,
+            end: cNode.parentPortCenter,
           ),
         );
       }

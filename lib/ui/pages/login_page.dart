@@ -204,7 +204,7 @@ class _LoginPageState extends State<LoginPage> {
                           textInputAction: TextInputAction.next,
                           onSubmitted: (_) => _passwordFocusNode.requestFocus(),
                           decoration: InputDecoration(
-                            labelText: '工号',
+                            labelText: '工号（仅限本人工作工号）',
                             hintText: '例如 E0001 或 E0004',
                             prefixIcon: const Icon(Icons.badge_outlined),
                             border: OutlineInputBorder(
@@ -296,7 +296,7 @@ class _LoginPageState extends State<LoginPage> {
                         Divider(color: colors.outlineVariant),
                         const SizedBox(height: 12),
                         Text(
-                          '快速填充默认测试账号（用于角色权限对比验收）：',
+                          '快速填充默认测试账号（全员初始密码均为 123456）：',
                           style: textTheme.bodySmall?.copyWith(
                             color: colors.onSurfaceVariant,
                           ),

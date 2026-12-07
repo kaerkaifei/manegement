@@ -99,6 +99,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // 默认打开仅展示根节点，先点击「展开全部节点」展开整片森林
+    await tester.tap(find.text('展开全部节点'));
+    await tester.pumpAndSettle();
+
     // 1. 验证点击放大（+）实际矩阵比例与百分比文字同时增大，点击缩小（-）同时减小
     final OrgTreePainter p0 = readPainter(tester);
     final double s0 = p0.transform.storage[0];
@@ -166,12 +170,7 @@ void main() {
     ).hideCurrentSnackBar();
     await tester.pumpAndSettle();
 
-    // 4. 验证根节点下拉选择（切换聚焦到林致远树）+ 画笔连线（emp_0004 左侧拖到 emp_0002 右侧）
-    await tester.tap(find.textContaining('根节点：'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('林致远（总经办）').last);
-    await tester.pumpAndSettle();
-
+    // 4. 切换至画笔模式（emp_0004 P 端口拖到 emp_0002 C 端口）
     await tester.tap(find.text('画笔'));
     await tester.pumpAndSettle();
     final OrgTreePainter penPainter = readPainter(tester);

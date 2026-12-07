@@ -9,8 +9,8 @@ import 'package:enterprise_hr_system/utils/password_hasher.dart';
 /// 3. 包含 3 名超级管理员与 125 名普通用户，含在职与离职人员；
 /// 4. 全部姓名、联系方式与地址均为程序合成演示数据，不含任何真实个人隐私。
 class SeedDataGenerator {
-  /// 默认超级管理员初始密码（演示账号登录用，落盘时仅存 SHA-256 摘要）。
-  static const String defaultAdminPassword = 'admin123';
+  /// 默认超级管理员初始密码（统一默认 123456，落盘时同步存入 SHA-256 摘要）。
+  static const String defaultAdminPassword = '123456';
 
   /// 默认普通员工初始密码（演示账号登录用，落盘时仅存 SHA-256 摘要）。
   static const String defaultUserPassword = '123456';
@@ -139,7 +139,7 @@ class SeedDataGenerator {
       hireYear: 2018,
       hireMonth: 3,
       hireDay: 1,
-      remark: '默认超级管理员账号（工号 E0001，密码 admin123）',
+      remark: '默认超级管理员账号（工号 E0001，密码 123456）',
     );
     final Employee hrDirector = addEmployee(
       name: '陈思涵',
@@ -151,7 +151,7 @@ class SeedDataGenerator {
       hireYear: 2018,
       hireMonth: 6,
       hireDay: 12,
-      remark: '超级管理员账号（工号 E0002，密码 admin123）',
+      remark: '超级管理员账号（工号 E0002，密码 123456）',
     );
     final Employee itDirector = addEmployee(
       name: '周明轩',
@@ -163,7 +163,7 @@ class SeedDataGenerator {
       hireYear: 2019,
       hireMonth: 1,
       hireDay: 8,
-      remark: '超级管理员账号（工号 E0003，密码 admin123）',
+      remark: '超级管理员账号（工号 E0003，密码 123456）',
     );
     final Employee finDirector = addEmployee(
       name: '徐语桐',

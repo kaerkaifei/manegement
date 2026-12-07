@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
+import 'package:enterprise_hr_system/ui/pages/admin_password_page.dart';
 import 'package:enterprise_hr_system/ui/pages/attendance_page.dart';
+import 'package:enterprise_hr_system/ui/pages/mail_page.dart';
 import 'package:enterprise_hr_system/ui/pages/my_profile_page.dart';
 import 'package:enterprise_hr_system/ui/pages/org_tree_canvas_page.dart';
 import 'package:enterprise_hr_system/ui/pages/people_query_page.dart';
@@ -22,17 +24,22 @@ class _ShellDestination {
   /// 对应的页面组件。
   final Widget page;
 
+  /// 是否在图标上展示邮件未读角标。
+  final bool showMailBadge;
+
   /// 构造一级导航目的地配置。
   ///
   /// @param label 简体中文标签。
   /// @param icon 未选中图标。
   /// @param selectedIcon 选中图标。
   /// @param page 对应的一级页面组件。
+  /// @param showMailBadge 是否展示邮箱角标。
   const _ShellDestination({
     required this.label,
     required this.icon,
     required this.selectedIcon,
     required this.page,
+    this.showMailBadge = false,
   });
 }
 
@@ -83,6 +90,19 @@ class _AppShellPageState extends State<AppShellPage> {
           page: PeopleQueryPage(),
         ),
         _ShellDestination(
+          label: '内部邮箱',
+          icon: Icons.mail_outline_rounded,
+          selectedIcon: Icons.mail_rounded,
+          page: MailPage(),
+          showMailBadge: true,
+        ),
+        _ShellDestination(
+          label: '密码后台',
+          icon: Icons.admin_panel_settings_outlined,
+          selectedIcon: Icons.admin_panel_settings,
+          page: AdminPasswordPage(),
+        ),
+        _ShellDestination(
           label: '考勤管理',
           icon: Icons.fact_check_outlined,
           selectedIcon: Icons.fact_check,
@@ -103,7 +123,7 @@ class _AppShellPageState extends State<AppShellPage> {
       ];
     }
 
-    // 普通用户严格权限隔离：仅呈现本人档案、本人考勤与个人外观设置，不渲染全员管理入口。
+    // 普通用户严格权限隔离：仅呈现本人档案、本人考勤、内部邮箱与个人外观设置，不渲染全员管理入口。
     return const <_ShellDestination>[
       _ShellDestination(
         label: '我的信息',
@@ -116,6 +136,13 @@ class _AppShellPageState extends State<AppShellPage> {
         icon: Icons.access_time_outlined,
         selectedIcon: Icons.access_time_filled,
         page: AttendancePage(),
+      ),
+      _ShellDestination(
+        label: '内部邮箱',
+        icon: Icons.mail_outline_rounded,
+        selectedIcon: Icons.mail_rounded,
+        page: MailPage(),
+        showMailBadge: true,
       ),
       _ShellDestination(
         label: '外观与账号',
@@ -139,6 +166,13 @@ class _AppShellPageState extends State<AppShellPage> {
     });
   }
 
+  Widget _buildNavIcon(IconData icon, bool showBadge, int badgeCount) {
+    if (!showBadge || badgeCount <= 0) {
+      return Icon(icon);
+    }
+    return Badge.count(count: badgeCount, child: Icon(icon));
+  }
+
   /// 构建横屏/桌面侧栏外壳（左 NavigationRail + 右 16px 左圆角内容区）。
   ///
   /// @param context 当前构建上下文。
@@ -147,6 +181,7 @@ class _AppShellPageState extends State<AppShellPage> {
   Widget _buildSideShell(
     BuildContext context,
     List<_ShellDestination> destinations,
+    int mailBadgeCount,
   ) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     const BorderRadius contentRadius = BorderRadius.only(
@@ -158,21 +193,40 @@ class _AppShellPageState extends State<AppShellPage> {
       backgroundColor: colors.surfaceContainer,
       body: Row(
         children: [
-          NavigationRail(
-            backgroundColor: colors.surfaceContainer,
-            groupAlignment: 1,
-            labelType: NavigationRailLabelType.selected,
-            selectedIndex: _selectedIndex,
-            onDestinationSelected: _onSelect,
-            destinations: destinations
-                .map(
-                  (_ShellDestination item) => NavigationRailDestination(
-                    icon: Icon(item.icon),
-                    selectedIcon: Icon(item.selectedIcon),
-                    label: Text(item.label),
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: IntrinsicHeight(
+                    child: NavigationRail(
+                      backgroundColor: colors.surfaceContainer,
+                      groupAlignment: 1,
+                      labelType: NavigationRailLabelType.selected,
+                      selectedIndex: _selectedIndex,
+                      onDestinationSelected: _onSelect,
+                      destinations: destinations
+                          .map(
+                            (_ShellDestination item) => NavigationRailDestination(
+                              icon: _buildNavIcon(
+                                item.icon,
+                                item.showMailBadge,
+                                mailBadgeCount,
+                              ),
+                              selectedIcon: _buildNavIcon(
+                                item.selectedIcon,
+                                item.showMailBadge,
+                                mailBadgeCount,
+                              ),
+                              label: Text(item.label),
+                            ),
+                          )
+                          .toList(growable: false),
+                    ),
                   ),
-                )
-                .toList(growable: false),
+                ),
+              );
+            },
           ),
           Expanded(
             child: Container(
@@ -197,7 +251,7 @@ class _AppShellPageState extends State<AppShellPage> {
     );
   }
 
-  /// 构建竖屏底栏外壳（底部 NavigationBar）。
+  /// 构建竖屏底栏外壳（底部 NavigationBar，超过 5 项时自动折叠为「更多」弹出菜单）。
   ///
   /// @param context 当前构建上下文。
   /// @param destinations 当前角色的一级页面清单。
@@ -205,7 +259,14 @@ class _AppShellPageState extends State<AppShellPage> {
   Widget _buildBottomShell(
     BuildContext context,
     List<_ShellDestination> destinations,
+    int mailBadgeCount,
   ) {
+    final bool hasOverflow = destinations.length > 5;
+    final List<_ShellDestination> visibleItems =
+        hasOverflow ? destinations.sublist(0, 4) : destinations;
+    final int navSelectedIndex =
+        hasOverflow && _selectedIndex >= 4 ? 4 : _selectedIndex;
+
     return Scaffold(
       body: IndexedStack(
         index: _selectedIndex,
@@ -214,17 +275,62 @@ class _AppShellPageState extends State<AppShellPage> {
             .toList(growable: false),
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: _onSelect,
-        destinations: destinations
-            .map(
-              (_ShellDestination item) => NavigationDestination(
-                icon: Icon(item.icon),
-                selectedIcon: Icon(item.selectedIcon),
-                label: item.label,
+        selectedIndex: navSelectedIndex,
+        onDestinationSelected: (int idx) async {
+          if (!hasOverflow || idx < 4) {
+            _onSelect(idx);
+            return;
+          }
+          final int? picked = await showModalBottomSheet<int>(
+            context: context,
+            builder: (BuildContext sheetCtx) {
+              return SafeArea(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (int i = 4; i < destinations.length; i++)
+                      ListTile(
+                        leading: Icon(
+                          _selectedIndex == i
+                              ? destinations[i].selectedIcon
+                              : destinations[i].icon,
+                        ),
+                        title: Text(destinations[i].label),
+                        selected: _selectedIndex == i,
+                        onTap: () => Navigator.of(sheetCtx).pop(i),
+                      ),
+                  ],
+                ),
+              );
+            },
+          );
+          if (picked != null && mounted) {
+            _onSelect(picked);
+          }
+        },
+        destinations: [
+          ...visibleItems.map(
+            (_ShellDestination item) => NavigationDestination(
+              icon: _buildNavIcon(
+                item.icon,
+                item.showMailBadge,
+                mailBadgeCount,
               ),
-            )
-            .toList(growable: false),
+              selectedIcon: _buildNavIcon(
+                item.selectedIcon,
+                item.showMailBadge,
+                mailBadgeCount,
+              ),
+              label: item.label,
+            ),
+          ),
+          if (hasOverflow)
+            const NavigationDestination(
+              icon: Icon(Icons.more_horiz_rounded),
+              selectedIcon: Icon(Icons.menu_open_rounded),
+              label: '更多',
+            ),
+        ],
       ),
     );
   }
@@ -236,6 +342,9 @@ class _AppShellPageState extends State<AppShellPage> {
   @override
   Widget build(BuildContext context) {
     final bool isAdmin = context.select<AppState, bool>((AppState s) => s.isAdmin);
+    final int mailBadgeCount = context.select<AppState, int>(
+      (AppState s) => s.mailBadgeCountForCurrentUser,
+    );
     if (_lastIsAdmin != isAdmin) {
       _lastIsAdmin = isAdmin;
       _selectedIndex = 0;
@@ -248,8 +357,8 @@ class _AppShellPageState extends State<AppShellPage> {
     return OrientationBuilder(
       builder: (BuildContext context, Orientation orientation) {
         return orientation == Orientation.portrait
-            ? _buildBottomShell(context, destinations)
-            : _buildSideShell(context, destinations);
+            ? _buildBottomShell(context, destinations, mailBadgeCount)
+            : _buildSideShell(context, destinations, mailBadgeCount);
       },
     );
   }

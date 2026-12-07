@@ -1,12 +1,16 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:enterprise_hr_system/data/attendance_repository.dart';
+import 'package:enterprise_hr_system/data/credential_storage.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
+import 'package:enterprise_hr_system/data/mail_repository.dart';
 import 'package:enterprise_hr_system/data/remote_sync_data_source.dart';
+import 'package:enterprise_hr_system/data/seed_data_generator.dart';
 import 'package:enterprise_hr_system/data/settings_storage.dart';
 import 'package:enterprise_hr_system/models/attendance_record.dart';
 import 'package:enterprise_hr_system/models/attendance_rules.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
+import 'package:enterprise_hr_system/models/mail_message.dart';
 import 'package:enterprise_hr_system/models/organization_forest.dart';
 import 'package:enterprise_hr_system/models/tree_operations.dart';
 import 'package:enterprise_hr_system/utils/avatar_service.dart';
@@ -40,6 +44,18 @@ class AppState extends ChangeNotifier {
 
   /// 远端 HTTP 同步数据源。
   final RemoteSyncDataSource remoteSyncDataSource;
+
+  /// 密码台账存储器（支持超级管理员查看和修改每个人的密码）。
+  final CredentialStorage credentialStorage;
+
+  /// 内部纯文本邮件仓库。
+  final MailRepository mailRepository;
+
+  /// 当前内存密码明文台账（employeeId -> password）。
+  Map<String, String> _credentials = <String, String>{};
+
+  /// 当前内存全部邮件列表（按发送时间倒序）。
+  List<MailMessage> _mails = <MailMessage>[];
 
   /// 当前内存组织森林（多叉树结构）。
   OrganizationForest _forest = OrganizationForest.fromEmployees(
@@ -102,7 +118,11 @@ class AppState extends ChangeNotifier {
     required this.attendanceRepository,
     required this.settingsStorage,
     RemoteSyncDataSource? remoteSyncDataSource,
-  }) : remoteSyncDataSource = remoteSyncDataSource ?? RemoteSyncDataSource();
+    CredentialStorage? credentialStorage,
+    MailRepository? mailRepository,
+  }) : remoteSyncDataSource = remoteSyncDataSource ?? RemoteSyncDataSource(),
+       credentialStorage = credentialStorage ?? const CredentialStorage(null),
+       mailRepository = mailRepository ?? const MailRepository(null);
 
   /// 获取当前只读组织森林。
   ///
@@ -225,6 +245,16 @@ class AppState extends ChangeNotifier {
         rules: _attendanceRules,
       );
       _attendanceRecords = List<AttendanceRecord>.unmodifiable(attLoaded.records);
+      _credentials = await credentialStorage.loadOrInitialize(
+        empLoaded.employees,
+      );
+      final List<MailMessage> loadedMails = await mailRepository.loadOrSeed(
+        empLoaded.employees,
+      );
+      loadedMails.sort(
+        (MailMessage a, MailMessage b) => b.sentAt.compareTo(a.sentAt),
+      );
+      _mails = loadedMails;
       _loadWarnings = List<String>.unmodifiable(<String>[
         ...empLoaded.warnings,
         ...attLoaded.warnings,
@@ -456,10 +486,16 @@ class AppState extends ChangeNotifier {
         _forest.allEmployees,
         newEmployee,
       );
-      return await _commitEmployees(
+      final String? err = await _commitEmployees(
         next,
         actionDescription: '新增员工 ${newEmployee.name}',
       );
+      if (err == null) {
+        _credentials[newEmployee.id] = SeedDataGenerator.defaultUserPassword;
+        await credentialStorage.saveAll(_credentials);
+        notifyListeners();
+      }
+      return err;
     } on StateError catch (err) {
       return err.message;
     }
@@ -793,5 +829,202 @@ class AppState extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  // ==================== 密码台账与邮件系统 ====================
+
+  /// 获取超级管理员后台展示的员工当前密码。
+  ///
+  /// @param emp 目标员工实体。
+  /// @returns 可读密码字符串（若为旧版未知明文则返回 `******`）。
+  String getDisplayPassword(Employee emp) {
+    final String? recorded = _credentials[emp.id];
+    if (recorded != null && recorded.isNotEmpty) {
+      return recorded;
+    }
+    if (PasswordHasher.verify(
+      SeedDataGenerator.defaultUserPassword,
+      emp.passwordHash,
+    )) {
+      return SeedDataGenerator.defaultUserPassword;
+    }
+    if (PasswordHasher.verify('admin123', emp.passwordHash)) {
+      return 'admin123';
+    }
+    return '******';
+  }
+
+  /// 检测指定员工当前密码是否仍为系统默认密码（`123456`）。
+  ///
+  /// @param emp 目标员工实体。
+  /// @returns 仍为默认密码时返回 true。
+  bool isUsingDefaultPassword(Employee emp) {
+    return PasswordHasher.verify(
+      SeedDataGenerator.defaultUserPassword,
+      emp.passwordHash,
+    );
+  }
+
+  /// 当前登录员工是否仍在使用默认初始密码（用于在邮箱里弹出系统改密提醒）。
+  ///
+  /// @returns 当前已登录且密码为 `123456` 时返回 true。
+  bool get currentUserUsesDefaultPassword {
+    final Employee? user = _currentUser;
+    if (user == null) {
+      return false;
+    }
+    return isUsingDefaultPassword(user);
+  }
+
+  /// 超级管理员在密码后台批量或单条修改员工密码，保存后立即落盘生效。
+  ///
+  /// @param changedPasswords `employeeId -> 新明文密码` 映射。
+  /// @returns 成功返回 null，校验失败或无权限返回中文错误信息。
+  Future<String?> updateEmployeePasswordsByAdmin(
+    Map<String, String> changedPasswords,
+  ) async {
+    if (!isAdmin) {
+      return '权限不足：仅超级管理员可修改成员密码';
+    }
+    if (changedPasswords.isEmpty) {
+      return '没有需要保存的密码修改';
+    }
+
+    for (final MapEntry<String, String> entry in changedPasswords.entries) {
+      final String pwd = entry.value;
+      if (pwd.trim().isEmpty) {
+        return '密码不能为空';
+      }
+      if (Employee.containsForbiddenDelimiter(pwd)) {
+        return '密码不能包含 | 或换行符';
+      }
+    }
+
+    final DateTime now = DateTime.now().toUtc();
+    final List<Employee> nextEmployees = _forest.allEmployees.map((Employee emp) {
+      final String? newPwd = changedPasswords[emp.id];
+      if (newPwd == null) {
+        return emp;
+      }
+      return emp.copyWith(
+        passwordHash: PasswordHasher.hash(newPwd),
+        updatedAt: now,
+      );
+    }).toList();
+
+    final String? err = await _commitEmployees(
+      nextEmployees,
+      actionDescription: '管理员修改 ${changedPasswords.length} 人登录密码',
+      recordUndo: false,
+    );
+    if (err != null) {
+      return err;
+    }
+
+    for (final MapEntry<String, String> entry in changedPasswords.entries) {
+      _credentials[entry.key] = entry.value;
+    }
+    await credentialStorage.saveAll(_credentials);
+    notifyListeners();
+    return null;
+  }
+
+  /// 获取当前登录员工的收件箱邮件列表（按发送时间倒序）。
+  ///
+  /// @returns 收件箱邮件只读列表。
+  List<MailMessage> get inboxForCurrentUser {
+    final Employee? user = _currentUser;
+    if (user == null) {
+      return const <MailMessage>[];
+    }
+    return List<MailMessage>.unmodifiable(
+      _mails.where((MailMessage m) => m.recipientId == user.id),
+    );
+  }
+
+  /// 获取当前登录员工的已发送邮件列表（按发送时间倒序）。
+  ///
+  /// @returns 已发送邮件只读列表。
+  List<MailMessage> get sentForCurrentUser {
+    final Employee? user = _currentUser;
+    if (user == null) {
+      return const <MailMessage>[];
+    }
+    return List<MailMessage>.unmodifiable(
+      _mails.where((MailMessage m) => m.senderId == user.id),
+    );
+  }
+
+  /// 当前登录员工未读邮件数量（含默认密码系统安全提醒）。
+  ///
+  /// @returns 未读角标总数。
+  int get mailBadgeCountForCurrentUser {
+    final Employee? user = _currentUser;
+    if (user == null) {
+      return 0;
+    }
+    final int unread = _mails
+        .where((MailMessage m) => m.recipientId == user.id && !m.isRead)
+        .length;
+    return unread + (currentUserUsesDefaultPassword ? 1 : 0);
+  }
+
+  /// 发送纯文本邮件给指定收件人。
+  ///
+  /// @param recipientId 收件人员工 ID。
+  /// @param subject 邮件主题。
+  /// @param body 纯文本正文。
+  /// @returns 成功返回 null，失败返回中文错误信息。
+  Future<String?> sendMail({
+    required String recipientId,
+    required String subject,
+    required String body,
+  }) async {
+    final Employee? sender = _currentUser;
+    if (sender == null) {
+      return '请先登录后再发送邮件';
+    }
+    final Employee? recipient = _forest.byId[recipientId];
+    if (recipient == null) {
+      return '未找到所选收件人';
+    }
+    final String cleanBody = body.trim();
+    if (cleanBody.isEmpty) {
+      return '邮件正文不能为空';
+    }
+    final String cleanSubject = subject.trim().isEmpty
+        ? '来自 ${sender.name} 的邮件'
+        : subject.trim();
+    final MailMessage msg = MailMessage(
+      id: 'mail_${DateTime.now().microsecondsSinceEpoch}',
+      senderId: sender.id,
+      senderNo: sender.employeeNo,
+      senderName: sender.name,
+      recipientId: recipient.id,
+      recipientNo: recipient.employeeNo,
+      recipientName: recipient.name,
+      subject: cleanSubject,
+      body: cleanBody,
+      sentAt: DateTime.now().toUtc(),
+      isRead: false,
+    );
+    _mails.insert(0, msg);
+    await mailRepository.saveAll(_mails);
+    notifyListeners();
+    return null;
+  }
+
+  /// 将指定收件箱邮件标记为已读。
+  ///
+  /// @param mailId 邮件 ID。
+  /// @returns 异步持久化后刷新状态。
+  Future<void> markMailRead(String mailId) async {
+    final int idx = _mails.indexWhere((MailMessage m) => m.id == mailId);
+    if (idx < 0 || _mails[idx].isRead) {
+      return;
+    }
+    _mails[idx] = _mails[idx].copyWith(isRead: true);
+    await mailRepository.saveAll(_mails);
+    notifyListeners();
   }
 }

@@ -116,7 +116,10 @@ class OrgTreePainter extends CustomPainter {
   /// 全局统一字体族名称（确保节点上姓名、职位、部门与徽标字体完全一致）。
   final String? fontFamily;
 
-  /// 父子连线绘制风格（正交折线 / 贝塞尔曲线）。
+  /// 组织树排布方向（左右 / 上下）。
+  final TreeLayoutDirection direction;
+
+  /// 父子连线绘制风格（默认贝塞尔曲线）。
   final TreeLineStyle lineStyle;
 
   /// 当前画布工具模式（移动 / 画笔 / 橡皮擦）。
@@ -174,7 +177,8 @@ class OrgTreePainter extends CustomPainter {
     required this.transform,
     required this.colorScheme,
     required this.fontFamily,
-    required this.lineStyle,
+    this.direction = TreeLayoutDirection.leftToRight,
+    this.lineStyle = TreeLineStyle.bezier,
     required this.toolMode,
     this.selectedNodeId,
     this.hoveredNodeId,
@@ -217,12 +221,25 @@ class OrgTreePainter extends CustomPainter {
   static Path buildHorizontalEdgePath(
     Offset start,
     Offset end,
-    TreeLineStyle style,
-  ) {
+    TreeLineStyle style, {
+    TreeLayoutDirection direction = TreeLayoutDirection.leftToRight,
+  }) {
     final Path path = Path()..moveTo(start.dx, start.dy);
     final double midX = (start.dx + end.dx) / 2;
 
     if (style == TreeLineStyle.bezier) {
+      if (direction == TreeLayoutDirection.topToBottom) {
+        final double ctrlOffset = math.max(36.0, (end.dy - start.dy).abs() * 0.5);
+        path.cubicTo(
+          start.dx,
+          start.dy + ctrlOffset,
+          end.dx,
+          end.dy - ctrlOffset,
+          end.dx,
+          end.dy,
+        );
+        return path;
+      }
       final double ctrlOffset = math.max(36.0, (end.dx - start.dx).abs() * 0.5);
       path.cubicTo(
         start.dx + ctrlOffset,
@@ -265,9 +282,15 @@ class OrgTreePainter extends CustomPainter {
     Offset point,
     TreeEdgeLayout edge,
     TreeLineStyle style, {
+    TreeLayoutDirection direction = TreeLayoutDirection.leftToRight,
     double hitRadius = 14,
   }) {
-    final Path path = buildHorizontalEdgePath(edge.start, edge.end, style);
+    final Path path = buildHorizontalEdgePath(
+      edge.start,
+      edge.end,
+      style,
+      direction: direction,
+    );
     final double thresholdSq = hitRadius * hitRadius;
     for (final PathMetric metric in path.computeMetrics()) {
       const double step = 6.0;
@@ -359,7 +382,12 @@ class OrgTreePainter extends CustomPainter {
       final bool isPathHighlighted =
           highlightedPathIds.contains(edge.parentId) &&
               highlightedPathIds.contains(edge.childId);
-      final Path path = buildHorizontalEdgePath(edge.start, edge.end, lineStyle);
+      final Path path = buildHorizontalEdgePath(
+        edge.start,
+        edge.end,
+        lineStyle,
+        direction: direction,
+      );
       canvas.drawPath(
         path,
         isErasing
@@ -569,19 +597,19 @@ class OrgTreePainter extends CustomPainter {
       );
     }
 
-    // 5. 画笔模式下在节点左侧（父亲端口）与右侧（儿子端口）绘制明显可拖拽端口圆点。
+    // 5. 画笔模式下在节点 P（父亲端口）与 C（儿子端口）绘制明显可拖拽端口圆点。
     if (isAdmin && toolMode == CanvasToolMode.pen) {
       _paintConnectionPort(
         canvas,
-        center: node.leftPortCenter,
-        label: '父',
+        center: node.parentPortCenter,
+        label: 'P',
         active: penPreview?.sourceEmployee.id == emp.id &&
             penPreview?.sourceSide == NodePortSide.left,
       );
       _paintConnectionPort(
         canvas,
-        center: node.rightPortCenter,
-        label: '子',
+        center: node.childPortCenter,
+        label: 'C',
         active: penPreview?.sourceEmployee.id == emp.id &&
             penPreview?.sourceSide == NodePortSide.right,
       );
@@ -670,6 +698,7 @@ class OrgTreePainter extends CustomPainter {
       preview.sourceSide == NodePortSide.right ? preview.startPoint : end,
       preview.sourceSide == NodePortSide.right ? end : preview.startPoint,
       TreeLineStyle.bezier,
+      direction: direction,
     );
     canvas.drawPath(
       path,
@@ -852,6 +881,7 @@ class OrgTreePainter extends CustomPainter {
         oldDelegate.transform != transform ||
         oldDelegate.colorScheme != colorScheme ||
         oldDelegate.fontFamily != fontFamily ||
+        oldDelegate.direction != direction ||
         oldDelegate.lineStyle != lineStyle ||
         oldDelegate.toolMode != toolMode ||
         oldDelegate.selectedNodeId != selectedNodeId ||

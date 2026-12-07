@@ -59,6 +59,16 @@ class AppPaths {
   /// @returns 设置文件 [File] 对象。
   File get settingsFile => File(p.join(rootDir.path, 'settings.txt'));
 
+  /// 员工登录密码后台对照纯文本文件路径（`credentials.txt`）。
+  ///
+  /// @returns 密码台账 [File] 对象。
+  File get credentialsFile => File(p.join(rootDir.path, 'credentials.txt'));
+
+  /// 企业内部纯文本邮件记录文件路径（`mails.txt`）。
+  ///
+  /// @returns 邮件数据 [File] 对象。
+  File get mailsFile => File(p.join(rootDir.path, 'mails.txt'));
+
   /// 员工头像图片存储目录（`photos/`）。
   ///
   /// @returns 头像目录 [Directory] 对象。

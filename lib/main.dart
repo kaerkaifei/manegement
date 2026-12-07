@@ -5,7 +5,9 @@ import 'package:window_manager/window_manager.dart';
 import 'package:enterprise_hr_system/app_widget.dart';
 import 'package:enterprise_hr_system/data/app_paths.dart';
 import 'package:enterprise_hr_system/data/attendance_repository.dart';
+import 'package:enterprise_hr_system/data/credential_storage.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
+import 'package:enterprise_hr_system/data/mail_repository.dart';
 import 'package:enterprise_hr_system/data/settings_storage.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/theme_provider.dart';
@@ -32,6 +34,8 @@ Future<void> main() async {
     repository: employeeRepository,
     attendanceRepository: attendanceRepository,
     settingsStorage: settingsStorage,
+    credentialStorage: CredentialStorage(paths.credentialsFile),
+    mailRepository: MailRepository(paths.mailsFile),
   );
   await appState.initialize();
 

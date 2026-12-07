@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:enterprise_hr_system/data/seed_data_generator.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/organization_forest.dart';
 import 'package:enterprise_hr_system/models/tree_operations.dart';
@@ -160,7 +161,7 @@ Future<Employee?> showEmployeeEditorDialog(
                     siblingOrder: 0,
                     role: role,
                     passwordHash: PasswordHasher.hash(
-                      role == EmployeeRole.admin ? 'admin123' : '123456',
+                      SeedDataGenerator.defaultUserPassword,
                     ),
                     remark: remarkCtrl.text.trim().isEmpty
                         ? null
