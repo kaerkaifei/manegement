@@ -7,12 +7,12 @@ import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/theme/click_feedback.dart';
 import 'package:enterprise_hr_system/ui/widgets/employee_avatar.dart';
 
-/// 组织树父子连线样式枚举（题目要求支持层级折线与曲线切换）。
+/// 组织树父子连线样式枚举（正交折线 / 贝塞尔曲线）。
 enum TreeLineStyle {
-  /// 圆角正交折线（经典组织架构图风格）。
+  /// 圆角正交折线（从左到右）。
   orthogonal,
 
-  /// 平滑三次贝塞尔曲线。
+  /// 平滑三次贝塞尔曲线（从左到右）。
   bezier;
 
   /// 获取连线样式的简体中文标签。
@@ -24,62 +24,108 @@ enum TreeLineStyle {
       };
 }
 
-/// 拖拽交互实时视觉反馈状态模型。
-class DragOverlayState {
-  /// 正在被拖动的员工实体。
-  final Employee draggingEmployee;
+/// 画布交互工具模式枚举。
+enum CanvasToolMode {
+  /// 默认移动/查看模式：拖动空白处平移画布，按住节点直接自由移动位置。
+  move,
 
-  /// 当前鼠标/触点在画布逻辑坐标系中的位置。
-  final Offset canvasPosition;
+  /// 画笔连线模式：按住节点一侧端口拖向另一节点对应端口，新建父子关系。
+  pen,
 
-  /// 命中作为目标上司的节点 id（拖到节点主体时非空）。
-  final String? hoverTargetNodeId;
+  /// 橡皮擦模式：划过连线即擦除线条并解除两端的父子关系。
+  eraser;
 
-  /// 命中兄弟插入缝隙时的槽位对象（拖到两子节点间隙时非空）。
-  final GapDropSlot? hoverGapSlot;
+  /// 获取模式中文名称。
+  ///
+  /// @returns 工具模式标签。
+  String get label => switch (this) {
+        CanvasToolMode.move => '移动节点',
+        CanvasToolMode.pen => '画笔连线',
+        CanvasToolMode.eraser => '橡皮擦',
+      };
+}
 
-  /// 是否处于空白画布区域（松手将独立成新树根）。
-  final bool overBlankCanvas;
+/// 画笔连接端口方向枚举（明确约定：节点左侧指向父亲，右侧指向儿子）。
+enum NodePortSide {
+  /// 节点左侧（指向父亲）。
+  left,
 
-  /// 当前落点是否非法（拖到自身或其子孙后代，显示禁止态）。
+  /// 节点右侧（指向儿子）。
+  right,
+}
+
+/// 画笔拖拽连线过程中的实时预览状态。
+class PenConnectPreview {
+  /// 起始员工节点。
+  final Employee sourceEmployee;
+
+  /// 起始端口侧（左侧=找父亲，右侧=找儿子）。
+  final NodePortSide sourceSide;
+
+  /// 连线起点逻辑坐标。
+  final Offset startPoint;
+
+  /// 当前指针在画布逻辑坐标系中的位置。
+  final Offset currentPoint;
+
+  /// 若指针已吸附到另一节点对应端口，记录目标节点 id。
+  final String? targetEmployeeId;
+
+  /// 目标吸附端口坐标。
+  final Offset? targetSnapPoint;
+
+  /// 是否非法（如拖回自身、同侧互连或会成环）。
   final bool isForbidden;
 
-  /// 构造拖拽叠加态。
+  /// 实时提示文案。
+  final String hint;
+
+  /// 构造画笔连线预览状态。
   ///
-  /// @param draggingEmployee 被拖动的员工。
-  /// @param canvasPosition 当前画布逻辑坐标。
-  /// @param hoverTargetNodeId 悬停目标节点 id。
-  /// @param hoverGapSlot 悬停兄弟间隙槽位。
-  /// @param overBlankCanvas 是否悬停空白画布。
-  /// @param isForbidden 是否非法成环落点。
-  const DragOverlayState({
-    required this.draggingEmployee,
-    required this.canvasPosition,
-    this.hoverTargetNodeId,
-    this.hoverGapSlot,
-    this.overBlankCanvas = false,
+  /// @param sourceEmployee 起始员工。
+  /// @param sourceSide 起始端口方向。
+  /// @param startPoint 起点坐标。
+  /// @param currentPoint 当前鼠标坐标。
+  /// @param targetEmployeeId 目标吸附节点 id。
+  /// @param targetSnapPoint 目标吸附坐标。
+  /// @param isForbidden 是否非法成环。
+  /// @param hint 提示文案。
+  const PenConnectPreview({
+    required this.sourceEmployee,
+    required this.sourceSide,
+    required this.startPoint,
+    required this.currentPoint,
+    this.targetEmployeeId,
+    this.targetSnapPoint,
     this.isForbidden = false,
+    this.hint = '',
   });
 }
 
-/// 高性能多叉树森林自绘器（[CustomPainter]），全部配色随主题与亮/暗/OLED 模式自动变化。
+/// 高性能多叉树森林自绘器（[CustomPainter]），统一节点字体并支持从左到右连线、画笔端口与橡皮擦高亮。
 class OrgTreePainter extends CustomPainter {
-  /// 当前帧要绘制的森林布局（支持平滑插值中间帧）。
+  /// 当前帧要绘制的森林布局（支持平滑插值）。
   final ForestLayout layout;
 
-  /// 当前上下文的主题颜色方案（严禁写死硬编码色彩）。
+  /// 当前上下文的主题颜色方案。
   final ColorScheme colorScheme;
+
+  /// 全局统一字体族名称（确保节点上姓名、职位、部门与徽标字体完全一致）。
+  final String? fontFamily;
 
   /// 父子连线绘制风格（正交折线 / 贝塞尔曲线）。
   final TreeLineStyle lineStyle;
 
+  /// 当前画布工具模式（移动 / 画笔 / 橡皮擦）。
+  final CanvasToolMode toolMode;
+
   /// 当前选中的员工节点 id。
   final String? selectedNodeId;
 
-  /// 当前鼠标悬停的员工节点 id（用于桌面悬浮高亮与「＋」入口）。
+  /// 当前鼠标悬停的员工节点 id。
   final String? hoveredNodeId;
 
-  /// 搜索命中路径上的全部节点 id（从树根到命中节点整条路径高亮）。
+  /// 搜索命中路径上的全部节点 id。
   final Set<String> highlightedPathIds;
 
   /// 搜索当前聚焦的精确命中节点 id。
@@ -91,17 +137,25 @@ class OrgTreePainter extends CustomPainter {
   /// 遍历动画已访问过的员工节点 id 集合。
   final Set<String> traversalVisitedIds;
 
-  /// 当前用户是否为超级管理员（仅管理员显示快捷「＋」按钮）。
+  /// 当前用户是否为超级管理员。
   final bool isAdmin;
 
-  /// 拖拽过程中的实时反馈状态；非拖拽态为 null。
-  final DragOverlayState? dragState;
+  /// 画笔模式实时连线预览。
+  final PenConnectPreview? penPreview;
+
+  /// 橡皮擦模式当前悬停或即将擦除的子节点 edge id。
+  final String? eraserHoverChildId;
+
+  /// 橡皮擦划动轨迹点列表（用于绘制轻量擦除轨迹提示）。
+  final List<Offset> eraserTrail;
 
   /// 构造多叉树自绘器。
   ///
   /// @param layout 当前帧森林布局。
   /// @param colorScheme 主题配色方案。
+  /// @param fontFamily 统一字体族。
   /// @param lineStyle 连线风格。
+  /// @param toolMode 当前交互工具模式。
   /// @param selectedNodeId 当前选中节点 id。
   /// @param hoveredNodeId 鼠标悬停节点 id。
   /// @param highlightedPathIds 高亮路径集合。
@@ -109,11 +163,15 @@ class OrgTreePainter extends CustomPainter {
   /// @param traversalActiveNodeId 遍历当前点亮节点 id。
   /// @param traversalVisitedIds 遍历已访问节点集合。
   /// @param isAdmin 是否管理员模式。
-  /// @param dragState 拖拽实时状态。
+  /// @param penPreview 画笔连线预览态。
+  /// @param eraserHoverChildId 橡皮擦悬停命中的连线子节点 id。
+  /// @param eraserTrail 橡皮擦轨迹点集合。
   const OrgTreePainter({
     required this.layout,
     required this.colorScheme,
+    required this.fontFamily,
     required this.lineStyle,
+    required this.toolMode,
     this.selectedNodeId,
     this.hoveredNodeId,
     this.highlightedPathIds = const <String>{},
@@ -121,10 +179,109 @@ class OrgTreePainter extends CustomPainter {
     this.traversalActiveNodeId,
     this.traversalVisitedIds = const <String>{},
     this.isAdmin = false,
-    this.dragState,
+    this.penPreview,
+    this.eraserHoverChildId,
+    this.eraserTrail = const <Offset>[],
   });
 
-  /// 绘制整片可见组织森林：依次渲染连线、间隙槽位、节点卡片与拖拽幽灵预览。
+  /// 构建指定字号与字重的统一节点文本样式，彻底消除节点内字体不一致问题。
+  ///
+  /// @param color 文字颜色。
+  /// @param fontSize 字号大小。
+  /// @param fontWeight 字重。
+  /// @returns 统一字体族的 [TextStyle]。
+  TextStyle _nodeTextStyle({
+    required Color color,
+    required double fontSize,
+    FontWeight fontWeight = FontWeight.w400,
+  }) {
+    return TextStyle(
+      fontFamily: fontFamily,
+      color: color,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      height: 1.25,
+    );
+  }
+
+  /// 计算从左到右单条父子连线的渲染路径（供绘制与橡皮擦碰撞检测共用）。
+  ///
+  /// @param start 父节点右侧中点。
+  /// @param end 子节点左侧中点。
+  /// @param style 连线风格。
+  /// @returns 几何 [Path] 对象。
+  static Path buildHorizontalEdgePath(
+    Offset start,
+    Offset end,
+    TreeLineStyle style,
+  ) {
+    final Path path = Path()..moveTo(start.dx, start.dy);
+    final double midX = (start.dx + end.dx) / 2;
+
+    if (style == TreeLineStyle.bezier) {
+      final double ctrlOffset = math.max(36.0, (end.dx - start.dx).abs() * 0.5);
+      path.cubicTo(
+        start.dx + ctrlOffset,
+        start.dy,
+        end.dx - ctrlOffset,
+        end.dy,
+        end.dx,
+        end.dy,
+      );
+      return path;
+    }
+
+    // 圆角正交折线（从左向右）：在竖向折弯处做 8px 圆角过渡。
+    final double dy = end.dy - start.dy;
+    if (dy.abs() < 1) {
+      path.lineTo(end.dx, end.dy);
+      return path;
+    }
+    final double r = math.min(
+      8.0,
+      math.min(dy.abs() / 2, math.max(4.0, (midX - start.dx).abs())),
+    );
+    final double signY = dy > 0 ? 1.0 : -1.0;
+    path.lineTo(midX - r, start.dy);
+    path.quadraticBezierTo(midX, start.dy, midX, start.dy + signY * r);
+    path.lineTo(midX, end.dy - signY * r);
+    path.quadraticBezierTo(midX, end.dy, midX + r, end.dy);
+    path.lineTo(end.dx, end.dy);
+    return path;
+  }
+
+  /// 判断画布上某点是否命中指定连线（用于橡皮擦精准擦除线条）。
+  ///
+  /// @param point 画布逻辑坐标。
+  /// @param edge 连线布局对象。
+  /// @param style 当前连线样式。
+  /// @param hitRadius 碰撞半径（像素）。
+  /// @returns 点到连线最短距离小于等于 [hitRadius] 时返回 true。
+  static bool hitTestEdge(
+    Offset point,
+    TreeEdgeLayout edge,
+    TreeLineStyle style, {
+    double hitRadius = 14,
+  }) {
+    final Path path = buildHorizontalEdgePath(edge.start, edge.end, style);
+    final double thresholdSq = hitRadius * hitRadius;
+    for (final PathMetric metric in path.computeMetrics()) {
+      const double step = 6.0;
+      for (double d = 0; d <= metric.length; d += step) {
+        final Tangent? tangent = metric.getTangentForOffset(d);
+        if (tangent != null) {
+          final double dx = tangent.position.dx - point.dx;
+          final double dy = tangent.position.dy - point.dy;
+          if (dx * dx + dy * dy <= thresholdSq) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /// 绘制整片可见组织森林。
   ///
   /// @param canvas Flutter 绘制画布。
   /// @param size 画布逻辑尺寸。
@@ -132,98 +289,58 @@ class OrgTreePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     _paintEdges(canvas);
-    _paintGapIndicator(canvas);
     for (final TreeNodeLayout node in layout.nodes) {
       _paintNodeCard(canvas, node);
     }
-    if (dragState != null) {
-      _paintDragOverlay(canvas, dragState!);
+    if (penPreview != null) {
+      _paintPenPreview(canvas, penPreview!);
+    }
+    if (eraserTrail.length >= 2) {
+      _paintEraserTrail(canvas);
     }
   }
 
-  /// 绘制全部父子连线，对搜索命中路径使用主题主色加粗高亮。
+  /// 绘制全部从左到右父子连线，支持路径高亮与橡皮擦危险红高亮。
   ///
   /// @param canvas 绘制画布。
   /// @returns 无返回值。
   void _paintEdges(Canvas canvas) {
     final Paint normalPaint = Paint()
       ..color = colorScheme.outlineVariant
-      ..strokeWidth = 1.6
+      ..strokeWidth = 1.8
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
 
     final Paint highlightPaint = Paint()
       ..color = colorScheme.primary
-      ..strokeWidth = 3.0
+      ..strokeWidth = 3.2
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    final Paint eraserPaint = Paint()
+      ..color = colorScheme.error
+      ..strokeWidth = 3.6
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
 
     for (final TreeEdgeLayout edge in layout.edges) {
+      final bool isErasing = eraserHoverChildId == edge.childId;
       final bool isPathHighlighted =
           highlightedPathIds.contains(edge.parentId) &&
               highlightedPathIds.contains(edge.childId);
-      final Path path = _buildConnectorPath(edge.start, edge.end);
-      canvas.drawPath(path, isPathHighlighted ? highlightPaint : normalPaint);
+      final Path path = buildHorizontalEdgePath(edge.start, edge.end, lineStyle);
+      canvas.drawPath(
+        path,
+        isErasing
+            ? eraserPaint
+            : isPathHighlighted
+                ? highlightPaint
+                : normalPaint,
+      );
     }
   }
 
-  /// 构造单条父子连线路径（支持圆角正交折线与三次贝塞尔曲线）。
-  ///
-  /// @param start 父节点底部中点。
-  /// @param end 子节点顶部中点。
-  /// @returns 可直接绘制的 [Path]。
-  Path _buildConnectorPath(Offset start, Offset end) {
-    final Path path = Path()..moveTo(start.dx, start.dy);
-    final double midY = (start.dy + end.dy) / 2;
-
-    if (lineStyle == TreeLineStyle.bezier) {
-      path.cubicTo(start.dx, midY, end.dx, midY, end.dx, end.dy);
-      return path;
-    }
-
-    // 圆角正交折线：在横向拐角处做 8px 圆弧过渡，与全站圆角视觉语言一致。
-    final double dx = end.dx - start.dx;
-    if (dx.abs() < 1) {
-      path.lineTo(end.dx, end.dy);
-      return path;
-    }
-    final double r = math.min(8.0, math.min(dx.abs() / 2, (midY - start.dy).abs()));
-    final double sign = dx > 0 ? 1.0 : -1.0;
-    path.lineTo(start.dx, midY - r);
-    path.quadraticBezierTo(start.dx, midY, start.dx + sign * r, midY);
-    path.lineTo(end.dx - sign * r, midY);
-    path.quadraticBezierTo(end.dx, midY, end.dx, midY + r);
-    path.lineTo(end.dx, end.dy);
-    return path;
-  }
-
-  /// 拖拽悬停在兄弟插入缝隙时绘制醒目插入竖条与指示圆点。
-  ///
-  /// @param canvas 绘制画布。
-  /// @returns 无返回值。
-  void _paintGapIndicator(Canvas canvas) {
-    final GapDropSlot? slot = dragState?.hoverGapSlot;
-    if (slot == null || dragState!.isForbidden) {
-      return;
-    }
-    final Paint barPaint = Paint()
-      ..color = colorScheme.primary
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round;
-    final double cx = slot.rect.center.dx;
-    canvas.drawLine(
-      Offset(cx, slot.rect.top + 8),
-      Offset(cx, slot.rect.bottom - 8),
-      barPaint,
-    );
-    canvas.drawCircle(
-      Offset(cx, slot.rect.top + 8),
-      4.5,
-      Paint()..color = colorScheme.primary,
-    );
-  }
-
-  /// 绘制单个员工节点卡片（头像、姓名、职位、部门、状态徽标、下属数与折叠胶囊）。
+  /// 绘制单个员工节点卡片（统一字体、左侧父端口/右侧子端口、折叠按钮）。
   ///
   /// @param canvas 绘制画布。
   /// @param node 节点布局信息。
@@ -241,11 +358,9 @@ class OrgTreePainter extends CustomPainter {
     final bool isSearchFocus = searchFocusNodeId == emp.id;
     final bool isTraversalActive = traversalActiveNodeId == emp.id;
     final bool isTraversalVisited = traversalVisitedIds.contains(emp.id);
-    final bool isDragSource = dragState?.draggingEmployee.id == emp.id;
-    final bool isDropTarget = dragState?.hoverTargetNodeId == emp.id;
-    final bool isDropForbidden = isDropTarget && (dragState?.isForbidden ?? false);
+    final bool isPenTarget = penPreview?.targetEmployeeId == emp.id;
+    final bool isPenForbidden = isPenTarget && (penPreview?.isForbidden ?? false);
 
-    // 1. 节点底色：严格跟随主题与 ClickFeedback 口径，遍历点亮/合法落点使用主色容器。
     Color fillColor = ClickFeedback.cardBaseColor(colorScheme);
     if (emp.resigned) {
       fillColor = colorScheme.surfaceContainerLow.withValues(alpha: 0.72);
@@ -259,18 +374,13 @@ class OrgTreePainter extends CustomPainter {
         fillColor,
       );
     }
-    if (isTraversalActive || isSearchFocus || (isDropTarget && !isDropForbidden)) {
+    if (isTraversalActive || isSearchFocus || (isPenTarget && !isPenForbidden)) {
       fillColor = colorScheme.primaryContainer;
     }
-    if (isDropForbidden) {
+    if (isPenForbidden) {
       fillColor = colorScheme.errorContainer;
     }
 
-    if (isDragSource) {
-      canvas.saveLayer(rect.inflate(10), Paint()..color = const Color(0x66FFFFFF));
-    }
-
-    // 柔和阴影（仅高亮/选中节点增强层次感）
     if (isTraversalActive || isSearchFocus || isSelected) {
       canvas.drawRRect(
         cardRRect.shift(const Offset(0, 3)),
@@ -282,16 +392,15 @@ class OrgTreePainter extends CustomPainter {
 
     canvas.drawRRect(cardRRect, Paint()..color = fillColor);
 
-    // 2. 边框绘制：离职人员采用虚线边框降饱和呈现，非法落点用 error 边框警示。
-    final Color borderColor = isDropForbidden
+    final Color borderColor = isPenForbidden
         ? colorScheme.error
-        : (isTraversalActive || isSearchFocus || isSelected || isDropTarget)
+        : (isTraversalActive || isSearchFocus || isSelected || isPenTarget)
             ? colorScheme.primary
             : highlightedPathIds.contains(emp.id)
                 ? colorScheme.primary.withValues(alpha: 0.7)
                 : colorScheme.outlineVariant;
     final double borderWidth =
-        (isTraversalActive || isSearchFocus || isSelected || isDropTarget)
+        (isTraversalActive || isSearchFocus || isSelected || isPenTarget)
             ? 2.2
             : 1.1;
 
@@ -307,8 +416,8 @@ class OrgTreePainter extends CustomPainter {
       );
     }
 
-    // 3. 左侧小圆头像（与 EmployeeAvatar 同源姓名哈希色板与首字逻辑）。
-    final Offset avatarCenter = Offset(rect.left + 28, rect.top + 34);
+    // 1. 左侧小圆头像（与详情页同源姓名哈希色板与首字逻辑）。
+    final Offset avatarCenter = Offset(rect.left + 30, rect.center.dy - 6);
     final (Color avatarBg, Color avatarFg) = EmployeeAvatar.resolvePalette(
       colorScheme,
       emp.name,
@@ -325,22 +434,22 @@ class OrgTreePainter extends CustomPainter {
       canvas,
       text: EmployeeAvatar.extractInitial(emp.name),
       center: avatarCenter,
-      style: TextStyle(
+      style: _nodeTextStyle(
         color: emp.resigned ? colorScheme.onSurfaceVariant : avatarFg,
-        fontSize: 14,
-        fontWeight: FontWeight.w700,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
       ),
     );
 
-    // 4. 姓名、职位、部门文字（超宽自动省略号截断，防止文字溢出节点边界）。
-    final Color titleColor = isDropForbidden
+    // 2. 统一字体的姓名、职位、部门及下属人数
+    final Color titleColor = isPenForbidden
         ? colorScheme.onErrorContainer
         : (isTraversalActive || isSearchFocus)
             ? colorScheme.onPrimaryContainer
             : emp.resigned
                 ? colorScheme.onSurfaceVariant
                 : colorScheme.onSurface;
-    final Color subColor = isDropForbidden
+    final Color subColor = isPenForbidden
         ? colorScheme.onErrorContainer.withValues(alpha: 0.85)
         : (isTraversalActive || isSearchFocus)
             ? colorScheme.onPrimaryContainer.withValues(alpha: 0.85)
@@ -349,58 +458,68 @@ class OrgTreePainter extends CustomPainter {
     _paintLeftText(
       canvas,
       text: emp.name,
-      origin: Offset(rect.left + 52, rect.top + 14),
+      origin: Offset(rect.left + 54, rect.top + 13),
       maxWidth: rect.width - 96,
-      style: TextStyle(
+      style: _nodeTextStyle(
         color: titleColor,
-        fontSize: 14,
-        fontWeight: FontWeight.w700,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
       ),
     );
     _paintLeftText(
       canvas,
       text: emp.position,
-      origin: Offset(rect.left + 52, rect.top + 35),
-      maxWidth: rect.width - 64,
-      style: TextStyle(color: subColor, fontSize: 11.5),
+      origin: Offset(rect.left + 54, rect.top + 33),
+      maxWidth: rect.width - 68,
+      style: _nodeTextStyle(
+        color: subColor,
+        fontSize: 11.5,
+        fontWeight: FontWeight.w400,
+      ),
     );
     _paintLeftText(
       canvas,
       text: '${emp.department} · 下属 ${node.totalDirectChildCount}',
       origin: Offset(rect.left + 14, rect.bottom - 24),
-      maxWidth: rect.width - 74,
-      style: TextStyle(color: subColor, fontSize: 11),
+      maxWidth: rect.width - 78,
+      style: _nodeTextStyle(
+        color: subColor,
+        fontSize: 11.5,
+        fontWeight: FontWeight.w400,
+      ),
     );
 
-    // 5. 右下角在职 / 离职状态小胶囊。
+    // 3. 右下角在职 / 离职状态小胶囊。
     final Rect badgeRect = Rect.fromLTWH(
-      rect.right - 48,
-      rect.bottom - 25,
-      36,
-      17,
+      rect.right - 52,
+      rect.bottom - 26,
+      38,
+      18,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(badgeRect, const Radius.circular(8)),
       Paint()
         ..color = emp.resigned
-            ? colorScheme.errorContainer.withValues(alpha: 0.8)
+            ? colorScheme.errorContainer.withValues(alpha: 0.85)
             : colorScheme.secondaryContainer,
     );
     _paintCenteredText(
       canvas,
       text: emp.resigned ? '离职' : '在职',
       center: badgeRect.center,
-      style: TextStyle(
+      style: _nodeTextStyle(
         color: emp.resigned
             ? colorScheme.onErrorContainer
             : colorScheme.onSecondaryContainer,
-        fontSize: 10,
-        fontWeight: FontWeight.w600,
+        fontSize: 10.5,
+        fontWeight: FontWeight.w500,
       ),
     );
 
-    // 6. 管理员悬停时右上角渲染「＋」快捷新增下属按钮。
-    if (isAdmin && (isHovered || isSelected) && dragState == null) {
+    // 4. 管理员在移动模式悬停/选中时右上角显示「＋」新增下属按钮。
+    if (isAdmin &&
+        toolMode == CanvasToolMode.move &&
+        (isHovered || isSelected)) {
       final Rect addRect = node.quickAddButtonRect;
       canvas.drawCircle(
         addRect.center,
@@ -411,16 +530,32 @@ class OrgTreePainter extends CustomPainter {
         canvas,
         text: '+',
         center: addRect.center,
-        style: TextStyle(
+        style: _nodeTextStyle(
           color: colorScheme.onPrimary,
-          fontSize: 15,
-          fontWeight: FontWeight.w700,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
         ),
       );
     }
 
-    // 7. 若有子节点则在卡片底部中点绘制折叠/展开控制胶囊（折叠态标注被隐藏人数）。
-    if (node.totalDirectChildCount > 0) {
+    // 5. 画笔模式下在节点左侧（父亲端口）与右侧（儿子端口）绘制明显可拖拽端口圆点。
+    if (isAdmin && toolMode == CanvasToolMode.pen) {
+      _paintConnectionPort(
+        canvas,
+        center: node.leftPortCenter,
+        label: '父',
+        active: penPreview?.sourceEmployee.id == emp.id &&
+            penPreview?.sourceSide == NodePortSide.left,
+      );
+      _paintConnectionPort(
+        canvas,
+        center: node.rightPortCenter,
+        label: '子',
+        active: penPreview?.sourceEmployee.id == emp.id &&
+            penPreview?.sourceSide == NodePortSide.right,
+      );
+    } else if (node.totalDirectChildCount > 0) {
+      // 6. 非画笔模式下若有子节点，在卡片右侧中点绘制折叠/展开控制胶囊。
       final Rect collapseRect = node.collapseButtonRect;
       final bool isCollapsed = node.hiddenSubtreeCount > 0;
       canvas.drawRRect(
@@ -443,83 +578,127 @@ class OrgTreePainter extends CustomPainter {
         canvas,
         text: isCollapsed ? '+${node.hiddenSubtreeCount}' : '−',
         center: collapseRect.center,
-        style: TextStyle(
+        style: _nodeTextStyle(
           color: isCollapsed ? colorScheme.onPrimary : colorScheme.onSurface,
           fontSize: 11,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
         ),
       );
     }
-
-    if (isDragSource) {
-      canvas.restore();
-    }
   }
 
-  /// 绘制拖拽中的半透明节点幽灵与虚线预览连接线（非法落点显示禁止标识）。
+  /// 绘制画笔模式下的节点左右连接端口（左侧指向父亲，右侧指向儿子）。
   ///
   /// @param canvas 绘制画布。
-  /// @param state 当前拖拽状态。
+  /// @param center 端口中心。
+  /// @param label 端口微标（父 / 子）。
+  /// @param active 是否为当前起点端口。
   /// @returns 无返回值。
-  void _paintDragOverlay(Canvas canvas, DragOverlayState state) {
-    final Offset pos = state.canvasPosition;
-
-    // 若悬停在合法目标节点上，绘制目标节点到底部幽灵卡片的虚线预览连线。
-    if (state.hoverTargetNodeId != null) {
-      final TreeNodeLayout? target = layout.byId[state.hoverTargetNodeId!];
-      if (target != null) {
-        _drawDashedLine(
-          canvas,
-          Offset(target.rect.center.dx, target.rect.bottom),
-          pos,
-          state.isForbidden ? colorScheme.error : colorScheme.primary,
-        );
-      }
-    }
-
-    final Rect ghostRect = Rect.fromCenter(
-      center: pos,
-      width: ForestLayoutEngine.nodeWidth * 0.88,
-      height: 54,
-    );
-    final RRect ghostRRect = RRect.fromRectAndRadius(
-      ghostRect,
-      const Radius.circular(StyleString.pillRadiusValue),
-    );
-    final Color bg = state.isForbidden
-        ? colorScheme.errorContainer.withValues(alpha: 0.92)
-        : colorScheme.primaryContainer.withValues(alpha: 0.92);
-    final Color fg = state.isForbidden
-        ? colorScheme.onErrorContainer
-        : colorScheme.onPrimaryContainer;
-
-    canvas.drawRRect(ghostRRect, Paint()..color = bg);
-    canvas.drawRRect(
-      ghostRRect,
+  void _paintConnectionPort(
+    Canvas canvas, {
+    required Offset center,
+    required String label,
+    required bool active,
+  }) {
+    canvas.drawCircle(
+      center,
+      10,
       Paint()
-        ..color = state.isForbidden ? colorScheme.error : colorScheme.primary
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+        ..color = active ? colorScheme.primary : colorScheme.surfaceContainerHigh,
     );
-
-    final String hint = state.isForbidden
-        ? '禁止：不能挂到自己或下属'
-        : state.hoverTargetNodeId != null
-            ? '松手成为其下属'
-            : state.hoverGapSlot != null
-                ? '松手插入到此位置'
-                : '松手独立成新组织树';
-
+    canvas.drawCircle(
+      center,
+      10,
+      Paint()
+        ..color = colorScheme.primary
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
     _paintCenteredText(
       canvas,
-      text: '${state.draggingEmployee.name} · $hint',
-      center: ghostRect.center,
-      maxWidth: ghostRect.width - 16,
-      style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600),
+      text: label,
+      center: center,
+      style: _nodeTextStyle(
+        color: active ? colorScheme.onPrimary : colorScheme.primary,
+        fontSize: 10,
+        fontWeight: FontWeight.w600,
+      ),
     );
   }
 
-  /// 绘制虚线圆角矩形边框（用于离职人员节点的视觉弱化区分）。
+  /// 绘制画笔连线拖拽过程中的实时预览线与提示标签。
+  ///
+  /// @param canvas 绘制画布。
+  /// @param preview 当前画笔预览数据。
+  /// @returns 无返回值。
+  void _paintPenPreview(Canvas canvas, PenConnectPreview preview) {
+    final Offset end = preview.targetSnapPoint ?? preview.currentPoint;
+    final Color lineColor =
+        preview.isForbidden ? colorScheme.error : colorScheme.primary;
+    final Path path = buildHorizontalEdgePath(
+      preview.sourceSide == NodePortSide.right ? preview.startPoint : end,
+      preview.sourceSide == NodePortSide.right ? end : preview.startPoint,
+      TreeLineStyle.bezier,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = lineColor
+        ..strokeWidth = 2.8
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round,
+    );
+
+    if (preview.hint.isNotEmpty) {
+      final Rect tipRect = Rect.fromCenter(
+        center: preview.currentPoint.translate(0, -24),
+        width: 196,
+        height: 28,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(tipRect, const Radius.circular(10)),
+        Paint()
+          ..color = preview.isForbidden
+              ? colorScheme.errorContainer
+              : colorScheme.primaryContainer,
+      );
+      _paintCenteredText(
+        canvas,
+        text: preview.hint,
+        center: tipRect.center,
+        maxWidth: 184,
+        style: _nodeTextStyle(
+          color: preview.isForbidden
+              ? colorScheme.onErrorContainer
+              : colorScheme.onPrimaryContainer,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+      );
+    }
+  }
+
+  /// 绘制橡皮擦划过画布时的红色半透明轨迹。
+  ///
+  /// @param canvas 绘制画布。
+  /// @returns 无返回值。
+  void _paintEraserTrail(Canvas canvas) {
+    final Path trail = Path()..moveTo(eraserTrail.first.dx, eraserTrail.first.dy);
+    for (int i = 1; i < eraserTrail.length; i++) {
+      trail.lineTo(eraserTrail[i].dx, eraserTrail[i].dy);
+    }
+    canvas.drawPath(
+      trail,
+      Paint()
+        ..color = colorScheme.error.withValues(alpha: 0.45)
+        ..strokeWidth = 10
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  /// 绘制虚线圆角矩形边框（离职员工视觉弱化）。
   ///
   /// @param canvas 绘制画布。
   /// @param rrect 目标圆角矩形。
@@ -544,31 +723,6 @@ class OrgTreePainter extends CustomPainter {
         canvas.drawPath(metric.extractPath(distance, next), paint);
         distance += 10;
       }
-    }
-  }
-
-  /// 绘制两点之间的虚线预览连线。
-  ///
-  /// @param canvas 绘制画布。
-  /// @param start 起点。
-  /// @param end 终点。
-  /// @param color 线条颜色。
-  /// @returns 无返回值。
-  void _drawDashedLine(Canvas canvas, Offset start, Offset end, Color color) {
-    final double total = (end - start).distance;
-    if (total < 1) {
-      return;
-    }
-    final Offset dir = (end - start) / total;
-    final Paint paint = Paint()
-      ..color = color
-      ..strokeWidth = 2.2
-      ..strokeCap = StrokeCap.round;
-    double d = 0;
-    while (d < total) {
-      final double next = math.min(d + 7, total);
-      canvas.drawLine(start + dir * d, start + dir * next, paint);
-      d += 12;
     }
   }
 
@@ -631,7 +785,9 @@ class OrgTreePainter extends CustomPainter {
   bool shouldRepaint(covariant OrgTreePainter oldDelegate) {
     return oldDelegate.layout != layout ||
         oldDelegate.colorScheme != colorScheme ||
+        oldDelegate.fontFamily != fontFamily ||
         oldDelegate.lineStyle != lineStyle ||
+        oldDelegate.toolMode != toolMode ||
         oldDelegate.selectedNodeId != selectedNodeId ||
         oldDelegate.hoveredNodeId != hoveredNodeId ||
         oldDelegate.highlightedPathIds != highlightedPathIds ||
@@ -639,6 +795,8 @@ class OrgTreePainter extends CustomPainter {
         oldDelegate.traversalActiveNodeId != traversalActiveNodeId ||
         oldDelegate.traversalVisitedIds != traversalVisitedIds ||
         oldDelegate.isAdmin != isAdmin ||
-        oldDelegate.dragState != dragState;
+        oldDelegate.penPreview != penPreview ||
+        oldDelegate.eraserHoverChildId != eraserHoverChildId ||
+        oldDelegate.eraserTrail != eraserTrail;
   }
 }

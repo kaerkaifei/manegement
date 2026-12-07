@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
@@ -9,14 +8,14 @@ import 'package:enterprise_hr_system/theme/theme_provider.dart';
 import 'package:enterprise_hr_system/ui/pages/app_shell_page.dart';
 import 'package:enterprise_hr_system/ui/pages/login_page.dart';
 
-/// 应用顶层根组件：装配动态取色、亮暗/OLED 主题、简体中文本地化与登录/主壳路由切换。
+/// 应用顶层根组件：装配亮暗主题、简体中文本地化与登录/主壳路由切换。
 class HrAppWidget extends StatelessWidget {
   /// 构造应用根组件。
   ///
   /// @param key 组件键。
   const HrAppWidget({super.key});
 
-  /// 构建 [MaterialApp]，接入 [DynamicColorBuilder] 与安卓端字号系数。
+  /// 构建 [MaterialApp]，接入种子色主题与安卓端字号系数。
   ///
   /// @param context 当前构建上下文。
   /// @returns 完整配置好的根组件树。
@@ -24,38 +23,34 @@ class HrAppWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeProvider themeProvider = context.watch<ThemeProvider>();
 
-    return DynamicColorBuilder(
-      builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
-        return MaterialApp(
-          title: '企业人事管理系统',
-          debugShowCheckedModeBanner: false,
-          themeMode: themeProvider.themeMode,
-          theme: themeProvider.resolveLightTheme(lightDynamic),
-          darkTheme: themeProvider.resolveDarkTheme(darkDynamic),
-          locale: const Locale('zh', 'CN'),
-          supportedLocales: const <Locale>[Locale('zh', 'CN')],
-          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-          ],
-          builder: (BuildContext context, Widget? child) {
-            final Widget content = child ?? const SizedBox.shrink();
-            // 对齐 AcgDiary：仅在安卓端应用全局字号缩放系数，不影响桌面端和布局断点判断。
-            if (!Platform.isAndroid) {
-              return content;
-            }
-            final MediaQueryData mq = MediaQuery.of(context);
-            return MediaQuery(
-              data: mq.copyWith(
-                textScaler: TextScaler.linear(kAndroidTextScale),
-              ),
-              child: content,
-            );
-          },
-          home: const _RootGate(),
+    return MaterialApp(
+      title: '企业人事管理系统',
+      debugShowCheckedModeBanner: false,
+      themeMode: themeProvider.themeMode,
+      theme: themeProvider.lightTheme,
+      darkTheme: themeProvider.darkTheme,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const <Locale>[Locale('zh', 'CN')],
+      localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      builder: (BuildContext context, Widget? child) {
+        final Widget content = child ?? const SizedBox.shrink();
+        // 对齐 AcgDiary：仅在安卓端应用全局字号缩放系数，不影响桌面端和布局断点判断。
+        if (!Platform.isAndroid) {
+          return content;
+        }
+        final MediaQueryData mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: TextScaler.linear(kAndroidTextScale),
+          ),
+          child: content,
         );
       },
+      home: const _RootGate(),
     );
   }
 }

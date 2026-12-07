@@ -37,7 +37,7 @@ class ClickFeedback {
   /// 卡片按下态在常态底色上追加的提亮透明度（13%）。
   static const double cardPressedAlpha = 0.13;
 
-  /// 计算统一的卡片常态背景色（用 alphaBlend 混合而非 surfaceContainerLow，兼容 OLED 纯黑）。
+  /// 计算统一的卡片常态背景色（用 alphaBlend 混合而非 surfaceContainerLow）。
   ///
   /// @param colorScheme 当前上下文的颜色方案。
   /// @returns 混合计算后的常态卡片底色。
@@ -61,41 +61,22 @@ class ClickFeedback {
   }
 }
 
-/// 将默认暗色主题增强为 OLED 纯黑主题，与 AcgDiary 保持一致。
-///
-/// @param defaultDarkTheme 基于种子色生成的默认暗色 [ThemeData]。
-/// @returns 背景与表面色调整为纯黑的 OLED 暗色 [ThemeData]。
-ThemeData oledDarkTheme(ThemeData defaultDarkTheme) {
-  return defaultDarkTheme.copyWith(
-    scaffoldBackgroundColor: Colors.black,
-    colorScheme: defaultDarkTheme.colorScheme.copyWith(
-      onPrimary: Colors.black,
-      onSecondary: Colors.black,
-      surface: Colors.black,
-      onSurface: Colors.white,
-    ),
-  );
-}
-
 /// 构建全局统一的应用主题对象。
 ///
 /// @param brightness 主题亮度（浅色或深色）。
 /// @param fontFamily 可选字体族名称，传 null 时跟随系统默认字体。
-/// @param seedColor 用于生成配色方案的种子色（未传 [colorScheme] 时生效）。
-/// @param colorScheme 可选动态取色配色方案（开启系统动态取色时优先使用）。
+/// @param seedColor 用于生成配色方案的种子色。
 /// @returns 装配好 M3、水波工厂、进度条/滑块与页面转场的 [ThemeData]。
 ThemeData buildAppTheme({
   required Brightness brightness,
   required String? fontFamily,
   Color? seedColor,
-  ColorScheme? colorScheme,
 }) {
   return ThemeData(
     useMaterial3: true,
     fontFamily: fontFamily,
     brightness: brightness,
-    colorSchemeSeed: colorScheme == null ? (seedColor ?? Colors.green) : null,
-    colorScheme: colorScheme,
+    colorSchemeSeed: seedColor ?? Colors.green,
     progressIndicatorTheme: progressIndicatorTheme2024,
     sliderTheme: sliderTheme2024,
     pageTransitionsTheme: pageTransitionsTheme2024,

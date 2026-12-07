@@ -367,8 +367,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 spacing: 8,
                 runSpacing: 8,
                 children: colorThemeOptions.map((ThemeColorOption option) {
-                  final bool isSelected =
-                      !theme.useDynamicColor && theme.themeColorKey == option.key;
+                  final bool isSelected = theme.themeColorKey == option.key;
                   return Tooltip(
                     message: option.label,
                     child: Material(
@@ -378,9 +377,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       borderRadius: StyleString.pillRadius,
                       clipBehavior: Clip.antiAlias,
                       child: InkWell(
-                        onTap: theme.useDynamicColor
-                            ? null
-                            : () => theme.setThemeColor(option.key),
+                        onTap: () => theme.setThemeColor(option.key),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 12,
@@ -416,20 +413,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 }).toList(growable: false),
               ),
               const SizedBox(height: 12),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('OLED 纯黑暗色'),
-                subtitle: const Text('深色模式下将背景调整为纯黑，卡片沿用 7% 混色保证分层'),
-                value: theme.oledEnhance,
-                onChanged: theme.setOledEnhance,
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('跟随系统动态取色'),
-                subtitle: const Text('若系统支持壁纸/主题取色则优先使用动态配色方案'),
-                value: theme.useDynamicColor,
-                onChanged: theme.setUseDynamicColor,
-              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('使用系统默认字体'),

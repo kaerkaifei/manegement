@@ -77,6 +77,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('组织树画布'), findsOneWidget);
     expect(find.text('组织树'), findsOneWidget);
+    expect(find.text('移动'), findsOneWidget);
+    expect(find.text('画笔'), findsOneWidget);
+    expect(find.text('橡皮擦'), findsOneWidget);
+    expect(find.text('一键整理'), findsOneWidget);
     expect(find.text('人员查询'), findsOneWidget);
     expect(find.text('考勤管理'), findsOneWidget);
     expect(find.text('系统设置'), findsOneWidget);

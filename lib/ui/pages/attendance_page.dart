@@ -8,6 +8,7 @@ import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/ui/widgets/app_card.dart';
+import 'package:enterprise_hr_system/ui/widgets/app_menu.dart';
 import 'package:enterprise_hr_system/ui/widgets/app_tool_button.dart';
 import 'package:enterprise_hr_system/utils/xlsx_exporter.dart';
 
@@ -416,20 +417,24 @@ class _AttendancePageState extends State<AttendancePage> {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      DropdownButton<String>(
-                        value: _selectedDepartment,
-                        items: departments
+                      AppMenuButton(
+                        menuChildren: departments
                             .map(
-                              (String d) => DropdownMenuItem<String>(
-                                value: d,
-                                child: Text(d),
+                              (String d) => AppMenuItem(
+                                label: d,
+                                selected: _selectedDepartment == d,
+                                onPressed: () =>
+                                    setState(() => _selectedDepartment = d),
                               ),
                             )
                             .toList(growable: false),
-                        onChanged: (String? v) {
-                          if (v != null) {
-                            setState(() => _selectedDepartment = v);
-                          }
+                        builder: (BuildContext ctx, VoidCallback? toggle) {
+                          return AppToolPill(
+                            label: '部门：$_selectedDepartment',
+                            icon: Icons.filter_list_rounded,
+                            selected: _selectedDepartment != '全部部门',
+                            onPressed: toggle,
+                          );
                         },
                       ),
                     ],

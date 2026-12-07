@@ -31,7 +31,8 @@ const ButtonStyle _menuItemStyle = ButtonStyle(
   visualDensity: VisualDensity.standard,
 );
 
-/// 生成符合界面规范的菜单面板样式（圆角 12、surfaceContainerHigh 底色、elevation 3）。
+/// 生成符合界面规范的菜单面板样式（圆角 12、surfaceContainerHigh 底色、elevation 3，
+/// 且默认从触发按钮下方展开，不遮挡按钮本身）。
 ///
 /// @param context 当前构建上下文，用于读取主题颜色方案。
 /// @returns 标准化配置的 [MenuStyle]。
@@ -41,6 +42,7 @@ MenuStyle appMenuStyle(BuildContext context) {
       Theme.of(context).colorScheme.surfaceContainerHigh,
     ),
     elevation: const WidgetStatePropertyAll(3),
+    alignment: AlignmentDirectional.bottomStart,
     shape: const WidgetStatePropertyAll(
       RoundedRectangleBorder(
         borderRadius: BorderRadius.all(Radius.circular(appMenuRadius)),
@@ -117,11 +119,13 @@ class AppMenuButton extends StatelessWidget {
         controller: controller,
         consumeOutsideTap: true,
         crossAxisUnconstrained: crossAxisUnconstrained,
+        // 所有下拉均统一从触发按钮下方展开，保留 4px 视觉间距。
+        alignmentOffset: const Offset(0, 4),
         // 遵循无障碍规范：系统开启减少动画时自动降级为瞬时开合。
         animated: animated && !MediaQuery.disableAnimationsOf(context),
         onOpen: onOpen,
         onClose: onClose,
-        style: (style ?? const MenuStyle()).merge(appMenuStyle(context)),
+        style: appMenuStyle(context).merge(style),
         menuChildren: menuChildren,
         builder: (BuildContext context, MenuController ctrl, Widget? _) {
           final VoidCallback? toggle = enabled && menuChildren.isNotEmpty
@@ -203,8 +207,8 @@ class AppMoreButton extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final BorderRadius radius = BorderRadius.circular(appMoreButtonRadius);
     return AppMenuButton(
-      // 三点入口位于右侧，强制右上角对齐使面板右缘贴紧按钮向下展开。
-      style: const MenuStyle(alignment: AlignmentDirectional.topEnd),
+      // 三点入口通常位于右侧，面板从按钮底部右对齐向下展开，不遮挡按钮自身。
+      style: const MenuStyle(alignment: AlignmentDirectional.bottomEnd),
       menuChildren: menuChildren,
       builder: (BuildContext context, VoidCallback? toggle) {
         return Tooltip(

@@ -39,7 +39,7 @@ enum TraversalOrderMode {
       };
 }
 
-/// 组织森林交互式画布主操作台（P2 展示/遍历动画 + P3 拖拽改结构/增删改/撤销）。
+/// 组织森林交互式画布主操作台（从左到右排布 + 自由拖动节点 + 画笔连线 + 橡皮擦断线 + 一键整理 + 滑动缩放）。
 class OrgTreeCanvasPage extends StatefulWidget {
   /// 构造组织树画布页面。
   ///
@@ -53,14 +53,14 @@ class OrgTreeCanvasPage extends StatefulWidget {
   State<OrgTreeCanvasPage> createState() => _OrgTreeCanvasPageState();
 }
 
-/// [OrgTreeCanvasPage] 内部状态类，管理镜头矩阵、平滑布局插值、拖拽与遍历播放器。
+/// [OrgTreeCanvasPage] 内部状态类，管理视角矩阵、手动节点坐标、画笔/橡皮擦工具与遍历播放器。
 class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     with SingleTickerProviderStateMixin {
-  /// 视图变换控制器（承载缩放与平移矩阵）。
+  /// 视图变换控制器（仅通过平移与按钮/滑块缩放控制，禁止滚轮剧烈跳变）。
   final TransformationController _transformController =
       TransformationController();
 
-  /// 节点重排平滑插值动画控制器（240ms easeOutCubic）。
+  /// 节点重排平滑插值动画控制器（240ms easeOutCubic，用于折叠与一键整理）。
   late final AnimationController _layoutAnimController;
 
   /// 搜索框文本控制器。
@@ -72,11 +72,17 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// 当前目标布局。
   ForestLayout _targetLayout = ForestLayout.empty;
 
-  /// 触发重算布局时的输入快照键（避免无变化帧重复重排）。
+  /// 触发重算布局时的输入快照键。
   String _lastLayoutSignature = '';
 
-  /// 当前画布可视区尺寸（用于「适应窗口」与节点聚焦居中）。
+  /// 当前画布可视区尺寸。
   Size _viewportSize = const Size(1000, 650);
+
+  /// 当前画布缩放倍率（0.20 ~ 2.00）。
+  double _currentScale = 1.0;
+
+  /// 用户手动自由拖动过的节点自定义左上角坐标映射（点击「一键整理」后清空）。
+  final Map<String, Offset> _customPositions = <String, Offset>{};
 
   /// 已折叠的员工节点 ID 集合。
   final Set<String> _collapsedIds = <String>{};
@@ -84,17 +90,34 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// 是否隐藏已离职员工节点。
   bool _hideResigned = false;
 
-  /// 聚焦单棵树时的根节点 ID；为 null 表示并列展示森林全部树。
+  /// 选中的根节点 ID；为 null 表示展示森林全部树。
   String? _focusedRootId;
 
   /// 连线风格（正交折线 / 贝塞尔曲线）。
-  TreeLineStyle _lineStyle = TreeLineStyle.orthogonal;
+  TreeLineStyle _lineStyle = TreeLineStyle.bezier;
+
+  /// 当前交互工具模式（移动节点 / 画笔连线 / 橡皮擦）。
+  CanvasToolMode _toolMode = CanvasToolMode.move;
 
   /// 当前选中节点 ID（展示预览卡）。
   String? _selectedNodeId;
 
-  /// 当前鼠标悬停节点 ID（桌面增强）。
+  /// 当前鼠标悬停节点 ID。
   String? _hoveredNodeId;
+
+  /// 移动模式下当前正在被拖动的节点 ID 与偏移状态。
+  String? _draggingNodeId;
+  bool _panningBlankCanvas = false;
+  Offset? _lastPanViewportPos;
+
+  /// 画笔模式实时连线预览。
+  PenConnectPreview? _penPreview;
+
+  /// 橡皮擦模式悬停命中的连线子节点 ID 与划动轨迹。
+  String? _eraserHoverChildId;
+  bool _isErasingDrag = false;
+  final List<Offset> _eraserTrail = <Offset>[];
+  final Set<String> _erasedInCurrentStroke = <String>{};
 
   /// 搜索命中的员工列表与当前跳转游标。
   List<Employee> _searchMatches = const <Employee>[];
@@ -112,10 +135,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   Timer? _traversalTimer;
   bool _showTraversalDrawer = false;
 
-  /// 长按拖拽节点改结构状态。
-  DragOverlayState? _dragState;
-
-  /// 初始化平滑重排动画控制器。
+  /// 初始化动画控制器并在首帧后自动适应窗口。
   ///
   /// @returns 无返回值。
   @override
@@ -140,14 +160,19 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     super.dispose();
   }
 
-  /// 按当前森林与过滤状态同步目标布局并在结构变化时触发平滑插值动画。
+  /// 按当前森林、自定义坐标与过滤状态同步目标布局。
   ///
   /// @param forest 当前组织森林。
+  /// @param animate 是否在结构变更时启用平滑插值动画（拖动单节点时不启用以保证跟手）。
   /// @returns 无返回值。
-  void _syncLayout(OrganizationForest forest) {
+  void _syncLayout(OrganizationForest forest, {bool animate = true}) {
+    final String customSig = _customPositions.entries
+        .map((MapEntry<String, Offset> e) =>
+            '${e.key}:${e.value.dx.toStringAsFixed(1)},${e.value.dy.toStringAsFixed(1)}')
+        .join(';');
     final String sig =
         '${forest.totalCount}_${forest.roots.map((Employee e) => e.id).join(",")}_'
-        '${_collapsedIds.join(",")}_${_hideResigned}_${_focusedRootId}_'
+        '${_collapsedIds.join(",")}_${_hideResigned}_${_focusedRootId}_$customSig|'
         '${forest.allEmployees.map((Employee e) => "${e.id}:${e.managerId}:${e.siblingOrder}:${e.resigned}:${e.name}:${e.position}").join(";")}';
     if (sig == _lastLayoutSignature) {
       return;
@@ -157,15 +182,15 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       collapsedIds: _collapsedIds,
       hideResigned: _hideResigned,
       focusedRootId: _focusedRootId,
+      customPositions: _customPositions,
     );
     _previousLayout = _targetLayout.nodes.isEmpty ? next : _targetLayout;
     _targetLayout = next;
     _lastLayoutSignature = sig;
 
-    final Duration dur = AppAnimation.resolveDuration(
-      context,
-      const Duration(milliseconds: 240),
-    );
+    final Duration dur = animate
+        ? AppAnimation.resolveDuration(context, const Duration(milliseconds: 240))
+        : Duration.zero;
     if (dur == Duration.zero || _previousLayout.nodes.isEmpty) {
       _layoutAnimController.value = 1.0;
     } else {
@@ -180,7 +205,105 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// @param viewportPoint 相对画布容器左上角的坐标。
   /// @returns 画布逻辑坐标系下的 [Offset]。
   Offset _toCanvasPoint(Offset viewportPoint) {
-    return _transformController.toScene(viewportPoint);
+    final Matrix4 inverted = Matrix4.inverted(_transformController.value);
+    return MatrixUtils.transformPoint(inverted, viewportPoint);
+  }
+
+  /// 以视口中心为锚点平滑设置缩放倍率（供按钮与滑块调用）。
+  ///
+  /// @param targetScale 目标缩放比（0.20 ~ 2.00）。
+  /// @returns 无返回值。
+  void _setZoomScale(double targetScale) {
+    final double clamped = targetScale.clamp(0.20, 2.00);
+    final double oldScale = _transformController.value.getMaxScaleOnAxis();
+    if ((clamped - oldScale).abs() < 0.001) {
+      return;
+    }
+    final Offset center = Offset(
+      _viewportSize.width / 2,
+      _viewportSize.height / 2,
+    );
+    final double ratio = clamped / oldScale;
+    final Matrix4 next = _transformController.value.clone()
+      ..translateByDouble(center.dx, center.dy, 0, 1)
+      ..scaleByDouble(ratio, ratio, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+    _transformController.value = next;
+    setState(() => _currentScale = clamped);
+  }
+
+  /// 在视口坐标系中增量平移画布。
+  ///
+  /// @param delta 视口位移增量。
+  /// @returns 无返回值。
+  void _panViewportBy(Offset delta) {
+    final Matrix4 next = _transformController.value.clone();
+    next.setTranslationRaw(
+      next.storage[12] + delta.dx,
+      next.storage[13] + delta.dy,
+      0,
+    );
+    _transformController.value = next;
+  }
+
+  /// 将整片可见森林居中并适配到当前窗口视口。
+  ///
+  /// @returns 无返回值。
+  void _fitToScreen() {
+    if (!mounted || _targetLayout.nodes.isEmpty) {
+      return;
+    }
+    final Rect bounds = _targetLayout.bounds;
+    final double scaleX = _viewportSize.width / bounds.width;
+    final double scaleY = _viewportSize.height / bounds.height;
+    final double scale = math.min(
+      1.0,
+      math.max(0.22, math.min(scaleX, scaleY) * 0.92),
+    );
+
+    final double tx =
+        (_viewportSize.width - bounds.width * scale) / 2 - bounds.left * scale;
+    final double ty = (_viewportSize.height - bounds.height * scale) / 2 -
+        bounds.top * scale;
+
+    _transformController.value = Matrix4.identity()
+      ..translateByDouble(tx, ty, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+    setState(() => _currentScale = scale);
+  }
+
+  /// 将画布镜头居中定位到指定员工节点。
+  ///
+  /// @param employeeId 目标员工 ID。
+  /// @returns 无返回值。
+  void _focusCameraOnNode(String employeeId) {
+    final TreeNodeLayout? node = _targetLayout.byId[employeeId];
+    if (node == null) {
+      return;
+    }
+    final double scale = _currentScale.clamp(0.45, 1.4);
+    final Offset center = node.rect.center;
+    final double tx = _viewportSize.width / 2 - center.dx * scale;
+    final double ty = _viewportSize.height / 2 - center.dy * scale;
+    _transformController.value = Matrix4.identity()
+      ..translateByDouble(tx, ty, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+    if ((scale - _currentScale).abs() > 0.001) {
+      setState(() => _currentScale = scale);
+    }
+  }
+
+  /// 一键整理画布：清除所有手动自由位置，按左到右层级算法平滑重排并适应窗口。
+  ///
+  /// @returns 无返回值。
+  void _tidyUpLayout() {
+    setState(() {
+      _customPositions.clear();
+      _lastLayoutSignature = '';
+    });
+    _syncLayout(context.read<AppState>().forest, animate: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fitToScreen());
+    showAppSnackBar(context, '已一键整理全部节点为规范树形排布');
   }
 
   /// 命中检测：根据画布坐标查找最上层的节点布局。
@@ -197,243 +320,326 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     return null;
   }
 
-  /// 命中检测：查找拖拽落点对应的兄弟插入缝隙槽位。
+  /// 命中检测：判定画笔起点/终点命中的节点与端口方向（左侧指向父亲，右侧指向儿子）。
   ///
   /// @param canvasPoint 画布逻辑坐标。
-  /// @returns 命中的 [GapDropSlot]，未命中返回 null。
-  GapDropSlot? _hitTestGapSlot(Offset canvasPoint) {
-    for (final GapDropSlot slot in _targetLayout.gapSlots) {
-      if (slot.rect.inflate(10).contains(canvasPoint)) {
-        return slot;
+  /// @returns 命中则返回 `(node, side)` 元组，未命中返回 null。
+  ({TreeNodeLayout node, NodePortSide side})? _hitTestNodePort(
+    Offset canvasPoint,
+  ) {
+    for (int i = _targetLayout.nodes.length - 1; i >= 0; i--) {
+      final TreeNodeLayout node = _targetLayout.nodes[i];
+      if (node.leftPortHitRect.contains(canvasPoint)) {
+        return (node: node, side: NodePortSide.left);
+      }
+      if (node.rightPortHitRect.contains(canvasPoint)) {
+        return (node: node, side: NodePortSide.right);
+      }
+      if (node.rect.contains(canvasPoint)) {
+        // 落在节点左半区视为左侧（父方向），右半区视为右侧（子方向）。
+        final NodePortSide side = canvasPoint.dx <= node.rect.center.dx
+            ? NodePortSide.left
+            : NodePortSide.right;
+        return (node: node, side: side);
       }
     }
     return null;
   }
 
-  /// 将整片可见森林缩放并居中适配到当前窗口视口。
+  /// 查找鼠标指针附近命中的父子连线。
   ///
-  /// @returns 无返回值。
-  void _fitToScreen() {
-    if (!mounted || _targetLayout.nodes.isEmpty) {
-      return;
+  /// @param canvasPoint 画布逻辑坐标。
+  /// @returns 命中的 [TreeEdgeLayout]，未命中返回 null。
+  TreeEdgeLayout? _hitTestEdge(Offset canvasPoint) {
+    for (final TreeEdgeLayout edge in _targetLayout.edges) {
+      if (OrgTreePainter.hitTestEdge(canvasPoint, edge, _lineStyle)) {
+        return edge;
+      }
     }
-    final Rect bounds = _targetLayout.bounds;
-    final double scaleX = _viewportSize.width / bounds.width;
-    final double scaleY = _viewportSize.height / bounds.height;
-    final double scale = math.min(1.0, math.max(0.22, math.min(scaleX, scaleY) * 0.92));
-
-    final double tx = (_viewportSize.width - bounds.width * scale) / 2 -
-        bounds.left * scale;
-    final double ty = (_viewportSize.height - bounds.height * scale) / 2 -
-        bounds.top * scale;
-
-    _transformController.value = Matrix4.identity()
-      ..translateByDouble(tx, ty, 0, 1)
-      ..scaleByDouble(scale, scale, 1, 1);
+    return null;
   }
 
-  /// 平滑将画布镜头居中定位到指定员工节点。
+  /// 处理画布单击（选中节点、切换折叠/展开、或触发快捷「＋」新增下属）。
   ///
-  /// @param employeeId 目标员工 ID。
-  /// @returns 无返回值。
-  void _focusCameraOnNode(String employeeId) {
-    final TreeNodeLayout? node = _targetLayout.byId[employeeId];
-    if (node == null) {
-      return;
-    }
-    final double currentScale =
-        _transformController.value.getMaxScaleOnAxis().clamp(0.45, 1.4);
-    final Offset center = node.rect.center;
-    final double tx = _viewportSize.width / 2 - center.dx * currentScale;
-    final double ty = _viewportSize.height / 2 - center.dy * currentScale;
-    _transformController.value = Matrix4.identity()
-      ..translateByDouble(tx, ty, 0, 1)
-      ..scaleByDouble(currentScale, currentScale, 1, 1);
-  }
-
-  /// 以鼠标指针所在位置为缩放中心执行滚轮缩放（桌面端核心体验）。
-  ///
-  /// @param event 滚轮事件详情。
-  /// @returns 无返回值。
-  void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent) {
-      return;
-    }
-    final double currentScale = _transformController.value.getMaxScaleOnAxis();
-    final double factor = event.scrollDelta.dy < 0 ? 1.12 : 0.89;
-    final double nextScale = (currentScale * factor).clamp(0.18, 2.2);
-    final double ratio = nextScale / currentScale;
-
-    final Offset focal = event.localPosition;
-    final Matrix4 nextMatrix = _transformController.value.clone()
-      ..translateByDouble(focal.dx, focal.dy, 0, 1)
-      ..scaleByDouble(ratio, ratio, 1, 1)
-      ..translateByDouble(-focal.dx, -focal.dy, 0, 1);
-    _transformController.value = nextMatrix;
-  }
-
-  /// 处理画布单击：优先判定折叠胶囊、管理员「＋」新增、或选中节点展示预览卡。
-  ///
-  /// @param details 点击坐标详情。
+  /// @param details 点击位置详情。
   /// @returns 无返回值。
   void _onTapCanvas(TapUpDetails details) {
     final AppState appState = context.read<AppState>();
     final Offset canvasPt = _toCanvasPoint(details.localPosition);
 
-    // 1. 先检查节点底部折叠按钮或右上角快捷「＋」按钮热区
-    for (final TreeNodeLayout node in _targetLayout.nodes) {
-      if (node.totalDirectChildCount > 0 &&
-          node.collapseButtonRect.inflate(6).contains(canvasPt)) {
-        setState(() {
-          if (_collapsedIds.contains(node.employee.id)) {
-            _collapsedIds.remove(node.employee.id);
-          } else {
-            _collapsedIds.add(node.employee.id);
-          }
-        });
-        return;
+    if (_toolMode == CanvasToolMode.eraser && appState.isAdmin) {
+      final TreeEdgeLayout? edge = _hitTestEdge(canvasPt);
+      if (edge != null) {
+        _eraseSingleEdge(edge);
       }
-      if (appState.isAdmin &&
-          (node.employee.id == _hoveredNodeId ||
-              node.employee.id == _selectedNodeId) &&
-          node.quickAddButtonRect.inflate(6).contains(canvasPt)) {
-        _openAddSubordinateDialog(node.employee);
-        return;
+      return;
+    }
+
+    if (_toolMode == CanvasToolMode.move) {
+      for (final TreeNodeLayout node in _targetLayout.nodes) {
+        if (node.totalDirectChildCount > 0 &&
+            node.collapseButtonRect.inflate(6).contains(canvasPt)) {
+          setState(() {
+            if (_collapsedIds.contains(node.employee.id)) {
+              _collapsedIds.remove(node.employee.id);
+            } else {
+              _collapsedIds.add(node.employee.id);
+            }
+          });
+          return;
+        }
+        if (appState.isAdmin &&
+            (node.employee.id == _hoveredNodeId ||
+                node.employee.id == _selectedNodeId) &&
+            node.quickAddButtonRect.inflate(6).contains(canvasPt)) {
+          _openAddSubordinateDialog(node.employee);
+          return;
+        }
       }
     }
 
-    // 2. 命中节点主体 -> 选中并弹出预览卡
     final TreeNodeLayout? hit = _hitTestNode(canvasPt);
     setState(() {
       _selectedNodeId = hit?.employee.id;
     });
   }
 
-  /// 处理长按开始拖拽（仅超级管理员允许拖拽重挂节点）。
+  /// 处理画布上的鼠标/触摸按下拖拽开始：
+  /// - 移动模式：按住节点直接自由拖动位置；按住空白处平移画布；
+  /// - 画笔模式：按住节点左/右端口开始拉线建立父子关系；
+  /// - 橡皮擦模式：按住滑动经过连线即擦除并解除父子关系。
   ///
-  /// @param details 长按起点详情。
+  /// @param details 拖拽起点详情。
   /// @returns 无返回值。
-  void _onLongPressStart(LongPressStartDetails details) {
+  void _onPanStart(DragStartDetails details) {
     final AppState appState = context.read<AppState>();
-    if (!appState.isAdmin) {
-      return;
-    }
     final Offset canvasPt = _toCanvasPoint(details.localPosition);
-    final TreeNodeLayout? hit = _hitTestNode(canvasPt);
-    if (hit == null) {
-      return;
-    }
-    setState(() {
-      _dragState = DragOverlayState(
-        draggingEmployee: hit.employee,
-        canvasPosition: canvasPt,
-      );
-    });
-  }
+    _lastPanViewportPos = details.localPosition;
 
-  /// 处理拖拽过程中的落点检测（节点主体 / 兄弟缝隙 / 空白画布）与实时防环判定。
-  ///
-  /// @param details 拖拽移动坐标详情。
-  /// @returns 无返回值。
-  void _onLongPressMoveUpdate(LongPressMoveUpdateDetails details) {
-    final DragOverlayState? currentDrag = _dragState;
-    if (currentDrag == null) {
-      return;
-    }
-    final OrganizationForest forest = context.read<AppState>().forest;
-    final Offset canvasPt = _toCanvasPoint(details.localPosition);
-    final Employee moving = currentDrag.draggingEmployee;
-
-    final TreeNodeLayout? targetNode = _hitTestNode(canvasPt);
-    if (targetNode != null && targetNode.employee.id != moving.id) {
-      final bool forbidden = forest.wouldCreateCycle(
-        moving.id,
-        targetNode.employee.id,
-      );
+    if (_toolMode == CanvasToolMode.pen && appState.isAdmin) {
+      final hit = _hitTestNodePort(canvasPt);
+      if (hit == null) {
+        setState(() => _panningBlankCanvas = true);
+        return;
+      }
+      final Offset startPt = hit.side == NodePortSide.left
+          ? hit.node.leftPortCenter
+          : hit.node.rightPortCenter;
       setState(() {
-        _dragState = DragOverlayState(
-          draggingEmployee: moving,
-          canvasPosition: canvasPt,
-          hoverTargetNodeId: targetNode.employee.id,
-          isForbidden: forbidden,
+        _penPreview = PenConnectPreview(
+          sourceEmployee: hit.node.employee,
+          sourceSide: hit.side,
+          startPoint: startPt,
+          currentPoint: canvasPt,
+          hint: hit.side == NodePortSide.left
+              ? '拖向目标节点右侧，设为父亲'
+              : '拖向目标节点左侧，设为儿子',
         );
       });
       return;
     }
 
-    if (targetNode != null && targetNode.employee.id == moving.id) {
+    if (_toolMode == CanvasToolMode.eraser && appState.isAdmin) {
       setState(() {
-        _dragState = DragOverlayState(
-          draggingEmployee: moving,
-          canvasPosition: canvasPt,
-          hoverTargetNodeId: targetNode.employee.id,
-          isForbidden: true,
+        _isErasingDrag = true;
+        _eraserTrail
+          ..clear()
+          ..add(canvasPt);
+        _erasedInCurrentStroke.clear();
+      });
+      final TreeEdgeLayout? edge = _hitTestEdge(canvasPt);
+      if (edge != null) {
+        _erasedInCurrentStroke.add(edge.childId);
+        _eraseSingleEdge(edge);
+      }
+      return;
+    }
+
+    // 默认移动模式：按住节点直接拖动其画布坐标；按住空白平移画布。
+    final TreeNodeLayout? hitNode = _hitTestNode(canvasPt);
+    if (hitNode != null) {
+      setState(() {
+        _draggingNodeId = hitNode.employee.id;
+        _selectedNodeId = hitNode.employee.id;
+        _customPositions.putIfAbsent(
+          hitNode.employee.id,
+          () => hitNode.rect.topLeft,
         );
       });
-      return;
-    }
-
-    final GapDropSlot? gap = _hitTestGapSlot(canvasPt);
-    if (gap != null) {
-      final bool forbidden = forest.wouldCreateCycle(moving.id, gap.parentId);
-      setState(() {
-        _dragState = DragOverlayState(
-          draggingEmployee: moving,
-          canvasPosition: canvasPt,
-          hoverGapSlot: gap,
-          isForbidden: forbidden,
-        );
-      });
-      return;
-    }
-
-    setState(() {
-      _dragState = DragOverlayState(
-        draggingEmployee: moving,
-        canvasPosition: canvasPt,
-        overBlankCanvas: true,
-        isForbidden: false,
-      );
-    });
-  }
-
-  /// 拖拽松手：校验落点并提交结构变更（自动持久化并入撤销栈）。
-  ///
-  /// @param details 松手详情。
-  /// @returns 异步提交树变更后给出中文提示。
-  Future<void> _onLongPressEnd(LongPressEndDetails details) async {
-    final DragOverlayState? drag = _dragState;
-    setState(() => _dragState = null);
-    if (drag == null) {
-      return;
-    }
-    if (drag.isForbidden) {
-      showAppSnackBar(
-        context,
-        '已拦截非法拖拽：不能将员工挂接到自身或自己的子孙节点下',
-        isError: true,
-      );
-      return;
-    }
-
-    final AppState appState = context.read<AppState>();
-    final String movingId = drag.draggingEmployee.id;
-    String? newManagerId;
-    int? insertIndex;
-
-    if (drag.hoverTargetNodeId != null) {
-      newManagerId = drag.hoverTargetNodeId;
-    } else if (drag.hoverGapSlot != null) {
-      newManagerId = drag.hoverGapSlot!.parentId;
-      insertIndex = drag.hoverGapSlot!.insertIndex;
     } else {
-      newManagerId = null;
+      setState(() => _panningBlankCanvas = true);
+    }
+  }
+
+  /// 处理画布拖拽更新事件（1:1 实时跟手移动、画笔预览或橡皮擦路径擦除）。
+  ///
+  /// @param details 拖拽位移详情。
+  /// @returns 无返回值。
+  void _onPanUpdate(DragUpdateDetails details) {
+    final Offset canvasPt = _toCanvasPoint(details.localPosition);
+    final Offset viewportDelta = _lastPanViewportPos == null
+        ? details.delta
+        : details.localPosition - _lastPanViewportPos!;
+    _lastPanViewportPos = details.localPosition;
+
+    if (_panningBlankCanvas) {
+      _panViewportBy(viewportDelta);
+      return;
     }
 
+    if (_draggingNodeId != null) {
+      final Offset? cur = _customPositions[_draggingNodeId!];
+      if (cur != null) {
+        final Offset canvasDelta = viewportDelta / _currentScale;
+        setState(() {
+          _customPositions[_draggingNodeId!] = cur + canvasDelta;
+          _syncLayout(context.read<AppState>().forest, animate: false);
+        });
+      }
+      return;
+    }
+
+    if (_penPreview != null) {
+      final OrganizationForest forest = context.read<AppState>().forest;
+      final PenConnectPreview src = _penPreview!;
+      final hit = _hitTestNodePort(canvasPt);
+
+      if (hit != null && hit.node.employee.id != src.sourceEmployee.id) {
+        // 明确端口方向校验：必须是一节点左侧（子）与另一节点右侧（父）相连。
+        final NodePortSide targetSide = src.sourceSide == NodePortSide.left
+            ? NodePortSide.right
+            : NodePortSide.left;
+        final Offset snapPt = targetSide == NodePortSide.left
+            ? hit.node.leftPortCenter
+            : hit.node.rightPortCenter;
+
+        final Employee child = src.sourceSide == NodePortSide.left
+            ? src.sourceEmployee
+            : hit.node.employee;
+        final Employee parent = src.sourceSide == NodePortSide.left
+            ? hit.node.employee
+            : src.sourceEmployee;
+
+        final bool cycle = forest.wouldCreateCycle(child.id, parent.id);
+        final bool sameSide = hit.side == src.sourceSide &&
+            !hit.node.leftPortHitRect.contains(canvasPt) &&
+            !hit.node.rightPortHitRect.contains(canvasPt);
+
+        setState(() {
+          _penPreview = PenConnectPreview(
+            sourceEmployee: src.sourceEmployee,
+            sourceSide: src.sourceSide,
+            startPoint: src.startPoint,
+            currentPoint: canvasPt,
+            targetEmployeeId: hit.node.employee.id,
+            targetSnapPoint: snapPt,
+            isForbidden: cycle || sameSide,
+            hint: cycle
+                ? '禁止：不可形成组织环'
+                : '松手建立：${parent.name} → ${child.name}',
+          );
+        });
+      } else {
+        setState(() {
+          _penPreview = PenConnectPreview(
+            sourceEmployee: src.sourceEmployee,
+            sourceSide: src.sourceSide,
+            startPoint: src.startPoint,
+            currentPoint: canvasPt,
+            hint: src.sourceSide == NodePortSide.left
+                ? '拖向父节点右侧端口'
+                : '拖向子节点左侧端口',
+          );
+        });
+      }
+      return;
+    }
+
+    if (_isErasingDrag) {
+      setState(() {
+        _eraserTrail.add(canvasPt);
+        if (_eraserTrail.length > 24) {
+          _eraserTrail.removeAt(0);
+        }
+      });
+      final TreeEdgeLayout? edge = _hitTestEdge(canvasPt);
+      if (edge != null && !_erasedInCurrentStroke.contains(edge.childId)) {
+        _erasedInCurrentStroke.add(edge.childId);
+        _eraseSingleEdge(edge);
+      }
+    }
+  }
+
+  /// 处理画布拖拽结束：完成自由落位、提交画笔父子连线或收起橡皮擦轨迹。
+  ///
+  /// @param details 拖拽结束详情。
+  /// @returns 异步提交树结构变更后提示。
+  Future<void> _onPanEnd(DragEndDetails details) async {
+    final PenConnectPreview? pen = _penPreview;
+    setState(() {
+      _draggingNodeId = null;
+      _panningBlankCanvas = false;
+      _lastPanViewportPos = null;
+      _penPreview = null;
+      _isErasingDrag = false;
+      _eraserTrail.clear();
+      _erasedInCurrentStroke.clear();
+    });
+
+    if (pen != null && pen.targetEmployeeId != null) {
+      if (pen.isForbidden) {
+        showAppSnackBar(
+          context,
+          '连接失败：请确保一端为左侧（子）、另一端为右侧（父）且不会形成环',
+          isError: true,
+        );
+        return;
+      }
+      final AppState appState = context.read<AppState>();
+      final Employee? targetEmp = appState.forest.byId[pen.targetEmployeeId!];
+      if (targetEmp == null) {
+        return;
+      }
+      final Employee child =
+          pen.sourceSide == NodePortSide.left ? pen.sourceEmployee : targetEmp;
+      final Employee parent =
+          pen.sourceSide == NodePortSide.left ? targetEmp : pen.sourceEmployee;
+
+      // 保留所有节点当前画布坐标，连线建立后不会突兀跳位。
+      _snapshotCurrentPositionsToCustom();
+      final String? err = await appState.moveEmployeeInTree(
+        employeeId: child.id,
+        newManagerId: parent.id,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (err != null) {
+        showAppSnackBar(context, err, isError: true);
+      } else {
+        showAppSnackBar(
+          context,
+          '已建立父子关系：${parent.name}（父）→ ${child.name}（子）',
+        );
+      }
+    }
+  }
+
+  /// 橡皮擦擦除单条连线：解除两端父子关系，保留所有节点当前画布位置。
+  ///
+  /// @param edge 被擦除的连线布局对象。
+  /// @returns 异步更新文本文件并提示结果。
+  Future<void> _eraseSingleEdge(TreeEdgeLayout edge) async {
+    final AppState appState = context.read<AppState>();
+    final Employee? child = appState.forest.byId[edge.childId];
+    final Employee? parent = appState.forest.byId[edge.parentId];
+    if (child == null) {
+      return;
+    }
+    _snapshotCurrentPositionsToCustom();
     final String? err = await appState.moveEmployeeInTree(
-      employeeId: movingId,
-      newManagerId: newManagerId,
-      insertIndex: insertIndex,
+      employeeId: child.id,
+      newManagerId: null,
     );
     if (!mounted) {
       return;
@@ -441,20 +647,26 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     if (err != null) {
       showAppSnackBar(context, err, isError: true);
     } else {
-      final String targetDesc = newManagerId == null
-          ? '独立组织树根节点'
-          : '「${appState.forest.byId[newManagerId]?.name ?? ""}」名下';
       showAppSnackBar(
         context,
-        '已将「${drag.draggingEmployee.name}」调整至$targetDesc，并同步保存到文本文件',
+        '已擦除连线并解除「${parent?.name ?? ""}」与「${child.name}」的父子关系（支持撤销）',
       );
     }
   }
 
-  /// 管理员弹窗新增指定上司的直属下属，完成后自动展开并聚焦新节点。
+  /// 将当前屏幕上的所有节点坐标锁定进自定义坐标映射，防止增删改连线时其它节点跳位。
+  ///
+  /// @returns 无返回值。
+  void _snapshotCurrentPositionsToCustom() {
+    for (final TreeNodeLayout node in _targetLayout.nodes) {
+      _customPositions.putIfAbsent(node.employee.id, () => node.rect.topLeft);
+    }
+  }
+
+  /// 管理员弹窗新增下属或独立树根成员。
   ///
   /// @param parent 直属上司（传 null 时新建独立树根）。
-  /// @returns 异步弹窗结束后处理结果。
+  /// @returns 异步完成后刷新并聚焦新节点。
   Future<void> _openAddSubordinateDialog(Employee? parent) async {
     final Employee? created = await showEmployeeEditorDialog(
       context,
@@ -475,10 +687,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     showAppSnackBar(context, '已新增成员「${created.name}」并写入 employees.txt');
   }
 
-  /// 管理员二次确认删除指定节点（提供连同子树删除 / 仅删本人下属上移策略选择）。
+  /// 管理员二次确认删除指定节点。
   ///
   /// @param target 待删除员工。
-  /// @returns 异步确认与落盘完成后返回。
+  /// @returns 异步删除落盘后提示。
   Future<void> _confirmDeleteNode(Employee target) async {
     final AppState appState = context.read<AppState>();
     final DeleteStrategy? strategy = await showDeleteEmployeeConfirmDialog(
@@ -500,6 +712,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       showAppSnackBar(context, err, isError: true);
     } else {
       setState(() {
+        _customPositions.remove(target.id);
         if (_selectedNodeId == target.id) {
           _selectedNodeId = null;
         }
@@ -508,9 +721,9 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     }
   }
 
-  /// 执行顶部按姓名模糊搜索，高亮根到节点整条路径并聚焦到当前命中项。
+  /// 执行顶部按姓名模糊搜索，高亮根到节点整条路径并居中镜头。
   ///
-  /// @param query 用户输入的关键字。
+  /// @param query 搜索关键字。
   /// @returns 无返回值。
   void _runSearch(String query) {
     final OrganizationForest forest = context.read<AppState>().forest;
@@ -526,7 +739,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     }
   }
 
-  /// 跳转到指定索引的搜索命中节点，自动展开祖先节点并居中镜头。
+  /// 跳转到指定索引的搜索命中节点。
   ///
   /// @param index 命中列表索引。
   /// @returns 无返回值。
@@ -543,7 +756,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       _searchCursor = safeIndex;
       _selectedNodeId = target.id;
       _highlightedPathIds = path.map((Employee e) => e.id).toSet();
-      // 若路径上有折叠祖先则自动展开，确保命中节点可见。
       for (final Employee ancestor in path) {
         _collapsedIds.remove(ancestor.id);
       }
@@ -556,7 +768,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     });
   }
 
-  /// 按当前遍历模式构建扁平点亮序列与按树分段输出文本。
+  /// 按当前遍历模式计算各棵树的遍历分段序列。
   ///
   /// @param forest 当前组织森林。
   /// @returns 分段结果列表。
@@ -570,7 +782,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     };
   }
 
-  /// 启动或恢复遍历逐个点亮动画播放器。
+  /// 启动或恢复遍历逐节点点亮动画。
   ///
   /// @returns 无返回值。
   void _startTraversalAnimation() {
@@ -622,7 +834,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     );
   }
 
-  /// 单步推进遍历动画（适合答辩逐节点讲解）。
+  /// 单步推进遍历动画。
   ///
   /// @returns 无返回值。
   void _stepTraversal() {
@@ -648,7 +860,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     });
   }
 
-  /// 构建交互式组织树画布、顶部工具栏、节点预览卡与遍历演示抽屉。
+  /// 构建从左到右交互式画布、顶部工具栏（含根节点选择下拉、画笔、橡皮擦、一键整理）与右下角缩放调节条。
   ///
   /// @param context 当前构建上下文。
   /// @returns 画布操作台完整组件树。
@@ -660,6 +872,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
 
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme textTheme = Theme.of(context).textTheme;
+    final String? unifiedFontFamily = textTheme.bodyMedium?.fontFamily;
     final Employee? selectedEmployee =
         _selectedNodeId == null ? null : forest.byId[_selectedNodeId!];
 
@@ -674,13 +887,16 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
             .toSet()
         : <String>{};
 
+    final String rootLabel = _focusedRootId == null
+        ? '根节点：全部（${forest.roots.length} 棵树）'
+        : '根节点：${forest.byId[_focusedRootId]?.name ?? "已选"}';
+
     return Scaffold(
       appBar: AppBar(
         title: Text(
           '组织树画布（${forest.roots.length} 棵树 · ${forest.totalCount} 人）',
         ),
         actions: [
-          // 离线/同步轻量角标（断网不阻断业务，点击提示当前状态）
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: AppToolPill(
@@ -741,7 +957,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
       ),
       body: Column(
         children: [
-          // 顶部工具栏（全部按钮严格遵循 38px 高度与 12px 圆角药丸规范）
+          // 顶部工具栏
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
@@ -755,7 +971,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 SizedBox(
-                  width: 220,
+                  width: 200,
                   height: StyleString.toolbarButtonHeight,
                   child: TextField(
                     controller: _searchController,
@@ -770,7 +986,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                     ),
                   ),
                 ),
-                if (_searchMatches.isNotEmpty) ...[
+                if (_searchMatches.isNotEmpty)
                   AppToolPill(
                     label: '${_searchCursor + 1}/${_searchMatches.length}',
                     icon: Icons.navigate_next_rounded,
@@ -778,33 +994,77 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                     tooltip: '跳转到下一个同名/模糊命中节点',
                     onPressed: () => _jumpToSearchMatch(_searchCursor + 1),
                   ),
-                ],
-                AppToolPill(
-                  label: _focusedRootId == null
-                      ? '视图：全部树'
-                      : '视图：${forest.byId[_focusedRootId]?.name ?? "单树"}',
-                  icon: Icons.filter_center_focus_outlined,
-                  selected: _focusedRootId != null,
-                  onPressed: () {
-                    final List<Employee> roots = forest.roots;
-                    if (roots.isEmpty) {
-                      return;
-                    }
-                    setState(() {
-                      if (_focusedRootId == null) {
-                        _focusedRootId = roots.first.id;
-                      } else {
-                        final int idx = roots.indexWhere(
-                          (Employee e) => e.id == _focusedRootId,
-                        );
-                        _focusedRootId =
-                            (idx + 1 < roots.length) ? roots[idx + 1].id : null;
-                      }
-                    });
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      _fitToScreen();
-                    });
+
+                // 根节点下拉选择（统一从按钮下方展开）
+                AppMenuButton(
+                  menuChildren: [
+                    AppMenuItem(
+                      label: '全部组织树（${forest.roots.length} 棵）',
+                      selected: _focusedRootId == null,
+                      onPressed: () {
+                        setState(() => _focusedRootId = null);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          _fitToScreen();
+                        });
+                      },
+                    ),
+                    const AppMenuDivider(),
+                    ...forest.roots.map(
+                      (Employee root) => AppMenuItem(
+                        label: '${root.name}（${root.department}）',
+                        selected: _focusedRootId == root.id,
+                        onPressed: () {
+                          setState(() => _focusedRootId = root.id);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            _fitToScreen();
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                  builder: (BuildContext ctx, VoidCallback? toggle) {
+                    return AppToolPill(
+                      label: rootLabel,
+                      icon: Icons.account_tree_outlined,
+                      selected: _focusedRootId != null,
+                      tooltip: '下拉选择要聚焦的根节点',
+                      onPressed: toggle,
+                    );
                   },
+                ),
+
+                if (appState.isAdmin) ...[
+                  AppToolPill(
+                    label: '移动',
+                    icon: Icons.open_with_rounded,
+                    selected: _toolMode == CanvasToolMode.move,
+                    tooltip: '移动模式：按住节点自由拖动位置，拖动空白平移画布',
+                    onPressed: () =>
+                        setState(() => _toolMode = CanvasToolMode.move),
+                  ),
+                  AppToolPill(
+                    label: '画笔',
+                    icon: Icons.edit_rounded,
+                    selected: _toolMode == CanvasToolMode.pen,
+                    tooltip: '画笔模式：按住节点左侧(子)拖向目标节点右侧(父)建立父子关系',
+                    onPressed: () =>
+                        setState(() => _toolMode = CanvasToolMode.pen),
+                  ),
+                  AppToolPill(
+                    label: '橡皮擦',
+                    icon: Icons.cleaning_services_outlined,
+                    selected: _toolMode == CanvasToolMode.eraser,
+                    tooltip: '橡皮擦模式：划过线条即可解除两端父子关系',
+                    onPressed: () =>
+                        setState(() => _toolMode = CanvasToolMode.eraser),
+                  ),
+                ],
+
+                AppToolPill(
+                  label: '一键整理',
+                  icon: Icons.auto_fix_high_rounded,
+                  tooltip: '重置手动移动位置，使全部节点整齐有序排布',
+                  onPressed: _tidyUpLayout,
                 ),
                 AppToolPill(
                   label: _lineStyle.label,
@@ -821,12 +1081,8 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                   label: _hideResigned ? '已隐藏离职' : '显示离职',
                   icon: Icons.person_off_outlined,
                   selected: _hideResigned,
-                  onPressed: () => setState(() => _hideResigned = !_hideResigned),
-                ),
-                AppToolPill(
-                  label: '适应窗口',
-                  icon: Icons.fit_screen_outlined,
-                  onPressed: _fitToScreen,
+                  onPressed: () =>
+                      setState(() => _hideResigned = !_hideResigned),
                 ),
                 AppToolPill(
                   label: _showTraversalDrawer ? '收起遍历' : '遍历演示',
@@ -840,7 +1096,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
             ),
           ),
 
-          // 主画布区域 + 可选右侧遍历序列面板
+          // 主画布区域
           Expanded(
             child: Row(
               children: [
@@ -853,32 +1109,48 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                       );
                       return Stack(
                         children: [
-                          Listener(
-                            onPointerSignal: _onPointerSignal,
-                            onPointerHover: (PointerHoverEvent event) {
-                              final TreeNodeLayout? hit = _hitTestNode(
-                                _toCanvasPoint(event.localPosition),
+                          MouseRegion(
+                            cursor: switch (_toolMode) {
+                              CanvasToolMode.move => _draggingNodeId != null
+                                  ? SystemMouseCursors.grabbing
+                                  : SystemMouseCursors.grab,
+                              CanvasToolMode.pen => SystemMouseCursors.precise,
+                              CanvasToolMode.eraser =>
+                                SystemMouseCursors.click,
+                            },
+                            onHover: (PointerHoverEvent event) {
+                              final Offset pt = _toCanvasPoint(
+                                event.localPosition,
                               );
-                              if (hit?.employee.id != _hoveredNodeId) {
-                                setState(
-                                  () => _hoveredNodeId = hit?.employee.id,
-                                );
+                              final TreeNodeLayout? hit = _hitTestNode(pt);
+                              final String? nextHoverEdgeChild =
+                                  _toolMode == CanvasToolMode.eraser
+                                      ? _hitTestEdge(pt)?.childId
+                                      : null;
+                              if (hit?.employee.id != _hoveredNodeId ||
+                                  nextHoverEdgeChild != _eraserHoverChildId) {
+                                setState(() {
+                                  _hoveredNodeId = hit?.employee.id;
+                                  _eraserHoverChildId = nextHoverEdgeChild;
+                                });
                               }
                             },
                             child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
                               onTapUp: _onTapCanvas,
                               onDoubleTap: _fitToScreen,
-                              onLongPressStart: _onLongPressStart,
-                              onLongPressMoveUpdate: _onLongPressMoveUpdate,
-                              onLongPressEnd: _onLongPressEnd,
+                              onPanStart: _onPanStart,
+                              onPanUpdate: _onPanUpdate,
+                              onPanEnd: _onPanEnd,
                               child: InteractiveViewer(
                                 transformationController: _transformController,
                                 constrained: false,
                                 boundaryMargin: const EdgeInsets.all(2400),
-                                minScale: 0.16,
-                                maxScale: 2.2,
-                                panEnabled: _dragState == null,
-                                scaleEnabled: _dragState == null,
+                                minScale: 0.20,
+                                maxScale: 2.00,
+                                // 禁用滚轮与手势自带拖拽/缩放，完全由可控滑块与自定义拖拽接管。
+                                panEnabled: false,
+                                scaleEnabled: false,
                                 child: AnimatedBuilder(
                                   animation: _layoutAnimController,
                                   builder: (BuildContext ctx, Widget? _) {
@@ -892,12 +1164,12 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                     );
                                     final Size canvasSize = Size(
                                       math.max(
-                                        frameLayout.bounds.right + 120,
-                                        1200,
+                                        frameLayout.bounds.right + 200,
+                                        1400,
                                       ),
                                       math.max(
-                                        frameLayout.bounds.bottom + 120,
-                                        800,
+                                        frameLayout.bounds.bottom + 200,
+                                        900,
                                       ),
                                     );
                                     return CustomPaint(
@@ -905,7 +1177,9 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                       painter: OrgTreePainter(
                                         layout: frameLayout,
                                         colorScheme: colors,
+                                        fontFamily: unifiedFontFamily,
                                         lineStyle: _lineStyle,
+                                        toolMode: _toolMode,
                                         selectedNodeId: _selectedNodeId,
                                         hoveredNodeId: _hoveredNodeId,
                                         highlightedPathIds: _highlightedPathIds,
@@ -915,7 +1189,9 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                         traversalActiveNodeId: traversalActiveId,
                                         traversalVisitedIds: traversalVisited,
                                         isAdmin: appState.isAdmin,
-                                        dragState: _dragState,
+                                        penPreview: _penPreview,
+                                        eraserHoverChildId: _eraserHoverChildId,
+                                        eraserTrail: _eraserTrail,
                                       ),
                                     );
                                   },
@@ -924,35 +1200,91 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                             ),
                           ),
 
-                          // 左下角操作提示条（拖拽/缩放提示）
+                          // 左下角：可控缩放滑块 + 按钮 + 操作提示（无滚轮跳变）
                           Positioned(
                             left: 14,
                             bottom: 14,
-                            child: IgnorePointer(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.surfaceContainerHigh
+                                    .withValues(alpha: 0.92),
+                                borderRadius: StyleString.pillRadius,
+                                border: Border.all(
+                                  color: colors.outlineVariant
+                                      .withValues(alpha: 0.5),
                                 ),
-                                decoration: BoxDecoration(
-                                  color: colors.surfaceContainerHigh
-                                      .withValues(alpha: 0.88),
-                                  borderRadius: StyleString.pillRadius,
-                                ),
-                                child: Text(
-                                  appState.isAdmin
-                                      ? '滚轮缩放 · 空白处拖平移 · 双击复位 · 长按节点拖到目标/缝隙/空白处改结构'
-                                      : '滚轮缩放 · 空白处拖平移 · 双击复位',
-                                  style: textTheme.labelSmall?.copyWith(
-                                    color: colors.onSurfaceVariant,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: '缩小',
+                                    icon: const Icon(
+                                      Icons.remove_rounded,
+                                      size: 18,
+                                    ),
+                                    onPressed: () =>
+                                        _setZoomScale(_currentScale - 0.1),
                                   ),
-                                ),
+                                  SizedBox(
+                                    width: 130,
+                                    child: Slider(
+                                      min: 0.20,
+                                      max: 2.00,
+                                      value: _currentScale.clamp(0.20, 2.00),
+                                      onChanged: _setZoomScale,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: '放大',
+                                    icon: const Icon(
+                                      Icons.add_rounded,
+                                      size: 18,
+                                    ),
+                                    onPressed: () =>
+                                        _setZoomScale(_currentScale + 0.1),
+                                  ),
+                                  Text(
+                                    '${(_currentScale * 100).round()}%',
+                                    style: textTheme.labelMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  AppToolPill(
+                                    label: '适应窗口',
+                                    icon: Icons.fit_screen_outlined,
+                                    onPressed: _fitToScreen,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    switch (_toolMode) {
+                                      CanvasToolMode.move =>
+                                        '按住节点自由移动 · 拖动空白平移画布',
+                                      CanvasToolMode.pen =>
+                                        '按住节点左侧(子)拖至目标右侧(父)新建父子连线',
+                                      CanvasToolMode.eraser =>
+                                        '鼠标划过连线即可擦除父子关系',
+                                    },
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
 
                           // 选中节点后弹出轻量化一级预览卡 + 管理员快捷编辑/删节点入口
-                          if (selectedEmployee != null && _dragState == null)
+                          if (selectedEmployee != null &&
+                              _draggingNodeId == null &&
+                              _penPreview == null)
                             Positioned(
                               right: 16,
                               top: 16,
@@ -1037,7 +1369,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                   ),
                 ),
 
-                // 右侧遍历序列与逐节点点亮播放器面板
                 if (_showTraversalDrawer)
                   _buildTraversalPanel(context, forest),
               ],
@@ -1056,7 +1387,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     );
   }
 
-  /// 构建右侧遍历序列面板（按树分段输出先/中/后序文本并支持复制与逐节点动画控制）。
+  /// 构建右侧遍历序列面板。
   ///
   /// @param context 当前构建上下文。
   /// @param forest 当前组织森林。
