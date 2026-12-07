@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:enterprise_hr_system/app_widget.dart';
 import 'package:enterprise_hr_system/data/app_paths.dart';
+import 'package:enterprise_hr_system/data/attendance_repository.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
 import 'package:enterprise_hr_system/data/settings_storage.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
@@ -24,7 +25,14 @@ Future<void> main() async {
   final EmployeeRepository employeeRepository = EmployeeRepository(
     localDataSource: LocalEmployeeDataSource(paths),
   );
-  final AppState appState = AppState(repository: employeeRepository);
+  final AttendanceRepository attendanceRepository = AttendanceRepository(
+    paths: paths,
+  );
+  final AppState appState = AppState(
+    repository: employeeRepository,
+    attendanceRepository: attendanceRepository,
+    settingsStorage: settingsStorage,
+  );
   await appState.initialize();
 
   runApp(
@@ -48,7 +56,7 @@ Future<void> _initializeDesktopWindow() async {
   try {
     await windowManager.ensureInitialized();
     const WindowOptions options = WindowOptions(
-      size: Size(1200, 780),
+      size: Size(1240, 800),
       minimumSize: Size(420, 600),
       center: true,
       title: '企业人事管理系统',

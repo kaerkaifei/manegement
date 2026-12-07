@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/app_widget.dart';
 import 'package:enterprise_hr_system/data/app_paths.dart';
+import 'package:enterprise_hr_system/data/attendance_repository.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
 import 'package:enterprise_hr_system/data/seed_data_generator.dart';
 import 'package:enterprise_hr_system/data/settings_storage.dart';
@@ -18,14 +19,15 @@ void main() {
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('hr_widget_test_');
     final AppPaths paths = await AppPaths.initialize(customRoot: tempDir);
-    themeProvider = ThemeProvider(
-      storage: SettingsStorage(paths.settingsFile),
-    );
+    final SettingsStorage settingsStorage = SettingsStorage(paths.settingsFile);
+    themeProvider = ThemeProvider(storage: settingsStorage);
     await themeProvider.load();
     appState = AppState(
       repository: EmployeeRepository(
         localDataSource: LocalEmployeeDataSource(paths),
       ),
+      attendanceRepository: AttendanceRepository(paths: paths),
+      settingsStorage: settingsStorage,
     );
     await appState.initialize();
   });
@@ -65,7 +67,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('不存在'), findsOneWidget);
 
-    // 3. 登录超级管理员 E0001 -> 应看到 5 个管理员入口与森林总览
+    // 3. 登录超级管理员 E0001 -> 应看到组织树画布与 5 个管理员入口
     await tester.enterText(find.byType(TextField).at(0), 'E0001');
     await tester.enterText(
       find.byType(TextField).at(1),
@@ -73,8 +75,10 @@ void main() {
     );
     await tester.tap(find.text('登录系统'));
     await tester.pumpAndSettle();
-    expect(find.text('组织森林总览（管理员）'), findsOneWidget);
+    expect(find.textContaining('组织树画布'), findsOneWidget);
     expect(find.text('组织树'), findsOneWidget);
+    expect(find.text('人员查询'), findsOneWidget);
+    expect(find.text('考勤管理'), findsOneWidget);
     expect(find.text('系统设置'), findsOneWidget);
 
     // 4. 退出后改用普通用户 E0004 登录 -> 严禁渲染全员管理入口

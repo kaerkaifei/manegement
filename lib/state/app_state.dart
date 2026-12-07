@@ -1,11 +1,18 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:enterprise_hr_system/data/attendance_repository.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
+import 'package:enterprise_hr_system/data/remote_sync_data_source.dart';
+import 'package:enterprise_hr_system/data/settings_storage.dart';
+import 'package:enterprise_hr_system/models/attendance_record.dart';
+import 'package:enterprise_hr_system/models/attendance_rules.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/organization_forest.dart';
+import 'package:enterprise_hr_system/models/tree_operations.dart';
+import 'package:enterprise_hr_system/utils/avatar_service.dart';
 import 'package:enterprise_hr_system/utils/password_hasher.dart';
 
-/// 登录校验结果模型，明确区分成功、工号不存在与密码错误等场景。
+/// 登录校验结果模型，明确区分成功、工号不存在与密码错误。
 class LoginResult {
   /// 登录是否成功。
   final bool success;
@@ -20,48 +27,92 @@ class LoginResult {
   const LoginResult({required this.success, required this.message});
 }
 
-/// 全局业务与会话状态管理器（基于 Provider / ChangeNotifier）。
-///
-/// 统一持有内存组织森林、当前登录员工及持久化仓库，所有权限校验在状态层与 UI 层双重把关。
+/// 全局业务、树操作撤销栈、考勤打卡与离线同步状态管理器。
 class AppState extends ChangeNotifier {
-  /// 员工本地文本文件仓库。
+  /// 员工本地纯文本仓库。
   final EmployeeRepository repository;
 
-  /// 当前已构建的企业组织森林（多叉树结构）。
+  /// 考勤本地纯文本仓库。
+  final AttendanceRepository attendanceRepository;
+
+  /// 纯文本本地设置存储器。
+  final SettingsStorage settingsStorage;
+
+  /// 远端 HTTP 同步数据源。
+  final RemoteSyncDataSource remoteSyncDataSource;
+
+  /// 当前内存组织森林（多叉树结构）。
   OrganizationForest _forest = OrganizationForest.fromEmployees(
     const <Employee>[],
   );
 
-  /// 当前登录的员工实体；未登录时为 null。
+  /// 当前内存考勤记录列表。
+  List<AttendanceRecord> _attendanceRecords = <AttendanceRecord>[];
+
+  /// 当前登录员工；未登录为 null。
   Employee? _currentUser;
 
-  /// 数据是否正在初始化加载。
+  /// 初始化加载标记。
   bool _isLoading = true;
 
-  /// 本次启动读取文本文件时跳过的损坏行警告列表。
+  /// 读取本地文本文件时跳过损坏行的中文告警日志。
   List<String> _loadWarnings = const <String>[];
 
-  /// 森林结构合法性校验结果。
+  /// 森林结构无环与引用合法性校验结果。
   ForestValidationResult _validation = const ForestValidationResult(
     isValid: true,
     errors: <String>[],
   );
 
-  /// 最近一次初始化或写盘发生的异常中文说明。
+  /// 全局加载异常中文提示。
   String? _errorMessage;
 
-  /// 是否触发了首次启动种子数据生成。
+  /// 是否触发了首次启动自动种子生成。
   bool _seededOnBoot = false;
+
+  /// 树编辑撤销历史栈（最近 30 步）。
+  final List<TreeHistorySnapshot> _undoStack = <TreeHistorySnapshot>[];
+
+  /// 树编辑重做历史栈。
+  final List<TreeHistorySnapshot> _redoStack = <TreeHistorySnapshot>[];
+
+  /// 当前考勤规则配置。
+  AttendanceRuleConfig _attendanceRules = const AttendanceRuleConfig();
+
+  /// 当前网络与代理配置。
+  NetworkSyncConfig _networkConfig = const NetworkSyncConfig();
+
+  /// 当前同步状态（默认未同步，断网不影响任何本地操作）。
+  SyncStatusState _syncStatus = SyncStatusState.unsynced;
+
+  /// 最近一次同步结果摘要。
+  SyncOutcome? _lastSyncOutcome;
+
+  /// 同步历史与冲突日志（最多保留 50 条）。
+  final List<String> _syncLogs = <String>[];
 
   /// 构造应用全局状态管理器。
   ///
-  /// @param repository 员工数据仓库实例。
-  AppState({required this.repository});
+  /// @param repository 员工数据仓库。
+  /// @param attendanceRepository 考勤数据仓库。
+  /// @param settingsStorage 纯文本设置存储器。
+  /// @param remoteSyncDataSource 可选远端同步数据源。
+  AppState({
+    required this.repository,
+    required this.attendanceRepository,
+    required this.settingsStorage,
+    RemoteSyncDataSource? remoteSyncDataSource,
+  }) : remoteSyncDataSource = remoteSyncDataSource ?? RemoteSyncDataSource();
 
   /// 获取当前只读组织森林。
   ///
   /// @returns 内存中的 [OrganizationForest]。
   OrganizationForest get forest => _forest;
+
+  /// 获取当前全量考勤记录只读列表。
+  ///
+  /// @returns 考勤记录列表。
+  List<AttendanceRecord> get attendanceRecords => _attendanceRecords;
 
   /// 获取当前已登录员工。
   ///
@@ -70,66 +121,127 @@ class AppState extends ChangeNotifier {
 
   /// 获取是否已完成登录。
   ///
-  /// @returns 已登录返回 true，否则返回 false。
+  /// @returns 已登录返回 true。
   bool get isLoggedIn => _currentUser != null;
 
-  /// 获取当前登录用户是否为超级管理员。
+  /// 获取当前登录者是否为超级管理员。
   ///
-  /// @returns 超级管理员返回 true，普通用户或未登录返回 false。
+  /// @returns 超级管理员返回 true。
   bool get isAdmin => _currentUser?.isAdmin ?? false;
 
-  /// 获取是否处于初始化加载态。
+  /// 获取初始化加载态。
   ///
   /// @returns 加载中返回 true。
   bool get isLoading => _isLoading;
 
-  /// 获取文本文件读取时的损坏行警告列表。
+  /// 获取文本解析跳过警告列表。
   ///
-  /// @returns 告警消息只读列表。
+  /// @returns 警告字符串列表。
   List<String> get loadWarnings => _loadWarnings;
 
-  /// 获取当前组织森林的结构合法性检查结果。
+  /// 获取森林合法性校验结果。
   ///
   /// @returns [ForestValidationResult] 实例。
   ForestValidationResult get validation => _validation;
 
-  /// 获取最近一次全局错误信息。
+  /// 获取全局错误信息。
   ///
-  /// @returns 中文错误文案，无错误时为 null。
+  /// @returns 中文错误文案或 null。
   String? get errorMessage => _errorMessage;
 
-  /// 获取本次启动是否刚生成过初始演示种子数据。
+  /// 获取首次启动种子生成标记。
   ///
-  /// @returns 首次自动生成种子数据返回 true。
+  /// @returns 首次生成返回 true。
   bool get seededOnBoot => _seededOnBoot;
 
-  /// 从本地文本文件加载全量员工数据并构建森林索引。
+  /// 是否存在可撤销的树结构操作。
   ///
-  /// @returns 异步加载并刷新监听组件后完成。
+  /// @returns 撤销栈非空返回 true。
+  bool get canUndo => _undoStack.isNotEmpty;
+
+  /// 是否存在可重做的树结构操作。
+  ///
+  /// @returns 重做栈非空返回 true。
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  /// 获取下一条将撤销的操作中文说明。
+  ///
+  /// @returns 操作描述或 null。
+  String? get nextUndoLabel =>
+      _undoStack.isEmpty ? null : _undoStack.last.description;
+
+  /// 获取下一条将重做的操作中文说明。
+  ///
+  /// @returns 操作描述或 null。
+  String? get nextRedoLabel =>
+      _redoStack.isEmpty ? null : _redoStack.last.description;
+
+  /// 获取当前生效考勤规则。
+  ///
+  /// @returns [AttendanceRuleConfig] 实例。
+  AttendanceRuleConfig get attendanceRules => _attendanceRules;
+
+  /// 获取当前远端同步与代理配置。
+  ///
+  /// @returns [NetworkSyncConfig] 实例。
+  NetworkSyncConfig get networkConfig => _networkConfig;
+
+  /// 获取当前离线/同步角标状态。
+  ///
+  /// @returns [SyncStatusState] 枚举值。
+  SyncStatusState get syncStatus => _syncStatus;
+
+  /// 获取最近一次同步结果。
+  ///
+  /// @returns [SyncOutcome] 或 null。
+  SyncOutcome? get lastSyncOutcome => _lastSyncOutcome;
+
+  /// 获取同步日志只读列表。
+  ///
+  /// @returns 日志列表。
+  List<String> get syncLogs => List<String>.unmodifiable(_syncLogs);
+
+  /// 从本地文本文件加载设置、员工与考勤数据并构建内存森林索引。
+  ///
+  /// @returns 异步初始化完成后刷新界面。
   Future<void> initialize() async {
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
 
     try {
-      final EmployeeLoadResult loaded = await repository.loadAll();
-      _forest = OrganizationForest.fromEmployees(loaded.employees);
-      _loadWarnings = List<String>.unmodifiable(loaded.warnings);
-      _seededOnBoot = loaded.seeded;
+      final Map<String, String> rawSettings = await settingsStorage.readAll();
+      _attendanceRules = AttendanceRuleConfig.fromMap(rawSettings);
+      _networkConfig = NetworkSyncConfig.fromMap(rawSettings);
+
+      final EmployeeLoadResult empLoaded = await repository.loadAll();
+      _forest = OrganizationForest.fromEmployees(empLoaded.employees);
+      _seededOnBoot = empLoaded.seeded;
       _validation = _forest.validate();
+
+      final AttendanceLoadResult attLoaded =
+          await attendanceRepository.loadOrSeed(
+        employees: empLoaded.employees,
+        rules: _attendanceRules,
+      );
+      _attendanceRecords = List<AttendanceRecord>.unmodifiable(attLoaded.records);
+      _loadWarnings = List<String>.unmodifiable(<String>[
+        ...empLoaded.warnings,
+        ...attLoaded.warnings,
+      ]);
     } catch (error) {
-      _errorMessage = '读取本地员工数据失败：$error';
+      _errorMessage = '读取本地文本数据失败：$error';
     } finally {
       _isLoading = false;
       notifyListeners();
     }
   }
 
-  /// 按工号与密码执行登录认证，区分工号不存在与密码错误。
+  /// 按工号与密码登录认证，区分工号不存在与密码错误。
   ///
-  /// @param employeeNo 用户输入的工号（自动去首尾空白并兼容大小写）。
-  /// @param password 用户输入的明文密码。
-  /// @returns 包含认证结果与中文提示的 [LoginResult]。
+  /// @param employeeNo 输入工号。
+  /// @param password 输入密码。
+  /// @returns [LoginResult] 实例。
   LoginResult login(String employeeNo, String password) {
     final String normalizedNo = employeeNo.trim().toUpperCase();
     if (normalizedNo.isEmpty) {
@@ -138,7 +250,6 @@ class AppState extends ChangeNotifier {
     if (password.isEmpty) {
       return const LoginResult(success: false, message: '请输入密码');
     }
-
     final Employee? target = _findByEmployeeNoCaseInsensitive(normalizedNo);
     if (target == null) {
       return LoginResult(
@@ -149,7 +260,6 @@ class AppState extends ChangeNotifier {
     if (!PasswordHasher.verify(password, target.passwordHash)) {
       return const LoginResult(success: false, message: '密码错误，请重新输入');
     }
-
     _currentUser = target;
     notifyListeners();
     return LoginResult(
@@ -158,7 +268,7 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  /// 退出当前登录会话，回到登录页。
+  /// 退出当前登录会话。
   ///
   /// @returns 无返回值。
   void logout() {
@@ -166,18 +276,54 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 更新当前登录员工自己的基本资料并立即原子写入 `employees.txt`。
+  /// 通用变更提交辅助方法：写入撤销栈、更新森林、原子落盘并标记待同步。
   ///
-  /// 普通用户与管理员均通过此接口修改本人基础信息；禁止经此接口越权篡改他人资料、
-  /// 组织树关系或系统角色字段。
+  /// @param nextEmployees 变更后的全量员工列表。
+  /// @param actionDescription 操作中文描述。
+  /// @param recordUndo 是否记录到撤销栈。
+  /// @returns 成功返回 null，失败返回中文错误信息。
+  Future<String?> _commitEmployees(
+    List<Employee> nextEmployees, {
+    required String actionDescription,
+    bool recordUndo = true,
+  }) async {
+    final List<Employee> previous = _forest.allEmployees;
+    try {
+      await repository.saveAll(nextEmployees);
+      if (recordUndo) {
+        _undoStack.add(
+          TreeHistorySnapshot(
+            employees: previous,
+            description: actionDescription,
+          ),
+        );
+        if (_undoStack.length > 30) {
+          _undoStack.removeAt(0);
+        }
+        _redoStack.clear();
+      }
+      _forest = OrganizationForest.fromEmployees(nextEmployees);
+      if (_currentUser != null) {
+        _currentUser = _forest.byId[_currentUser!.id];
+      }
+      _validation = _forest.validate();
+      _syncStatus = SyncStatusState.unsynced;
+      notifyListeners();
+      return null;
+    } catch (error) {
+      return '$actionDescription失败：$error';
+    }
+  }
+
+  /// 普通用户或管理员修改本人基本资料（仅允许改本人非越权字段）。
   ///
-  /// @param name 新姓名（不可为空）。
-  /// @param phone 新联系电话。
-  /// @param email 新电子邮箱。
-  /// @param address 新居住地址。
-  /// @param married 新婚否状态。
-  /// @param remark 新个人备注。
-  /// @returns 成功返回 null，校验或写盘失败返回中文错误提示。
+  /// @param name 新姓名。
+  /// @param phone 新电话。
+  /// @param email 新邮箱。
+  /// @param address 新地址。
+  /// @param married 婚否。
+  /// @param remark 备注。
+  /// @returns 成功返回 null，失败返回中文错误。
   Future<String?> updateOwnProfile({
     required String name,
     required String phone,
@@ -194,20 +340,17 @@ class AppState extends ChangeNotifier {
     if (trimmedName.isEmpty) {
       return '姓名不能为空';
     }
-    // 禁止文本字段包含分隔符，避免污染文本文件列边界。
-    final List<String> fieldsToCheck = <String>[
+    for (final String f in <String>[
       trimmedName,
       phone.trim(),
       email.trim(),
       address.trim(),
       (remark ?? '').trim(),
-    ];
-    for (final String field in fieldsToCheck) {
-      if (Employee.containsForbiddenDelimiter(field)) {
+    ]) {
+      if (Employee.containsForbiddenDelimiter(f)) {
         return '输入内容不能包含竖线“|”或换行符';
       }
     }
-
     final Employee updated = self.copyWith(
       name: trimmedName,
       phone: phone.trim(),
@@ -218,26 +361,363 @@ class AppState extends ChangeNotifier {
       clearRemark: (remark ?? '').trim().isEmpty,
       updatedAt: DateTime.now().toUtc(),
     );
-
     final List<Employee> nextList = _forest.allEmployees
         .map((Employee e) => e.id == updated.id ? updated : e)
         .toList(growable: false);
+    return _commitEmployees(
+      nextList,
+      actionDescription: '更新个人基本资料',
+      recordUndo: false,
+    );
+  }
 
+  /// 为指定员工更换本地头像（压缩 ≤512px 保存到 `photos/<工号>.jpg` 并更新档案）。
+  ///
+  /// @param employeeId 目标员工 id（普通用户仅能修改本人）。
+  /// @returns 成功返回 null，用户取消返回 `'CANCELLED'`，失败返回中文错误。
+  Future<String?> pickAndChangeAvatar(String employeeId) async {
+    final Employee? self = _currentUser;
+    if (self == null) {
+      return '当前未登录';
+    }
+    if (!isAdmin && self.id != employeeId) {
+      return '权限不足：普通用户仅可修改本人头像';
+    }
+    final Employee? target = _forest.byId[employeeId];
+    if (target == null) {
+      return '未找到目标员工';
+    }
     try {
-      await repository.saveAll(nextList);
-      _forest = OrganizationForest.fromEmployees(nextList);
-      _currentUser = _forest.byId[updated.id];
-      _validation = _forest.validate();
-      notifyListeners();
-      return null;
+      final String? fileName = await AvatarService.pickAndSaveAvatar(
+        paths: repository.localDataSource.paths,
+        employeeNo: target.employeeNo,
+      );
+      if (fileName == null) {
+        return 'CANCELLED';
+      }
+      final Employee updated = target.copyWith(
+        avatarFile: fileName,
+        updatedAt: DateTime.now().toUtc(),
+      );
+      final List<Employee> nextList = _forest.allEmployees
+          .map((Employee e) => e.id == updated.id ? updated : e)
+          .toList(growable: false);
+      return await _commitEmployees(
+        nextList,
+        actionDescription: '更换员工头像',
+        recordUndo: false,
+      );
     } catch (error) {
-      return '保存个人资料失败：$error';
+      return '更换头像失败：$error';
+    }
+  }
+
+  /// 超级管理员：移动员工节点（拖到目标节点、拖到兄弟间隙或拖到空白成独立根）。
+  ///
+  /// @param employeeId 被移动员工 id。
+  /// @param newManagerId 新直属上司 id（null 表示成为新树根）。
+  /// @param insertIndex 可选同级插入位置。
+  /// @returns 成功返回 null，非法或成环拦截返回中文错误提示。
+  Future<String?> moveEmployeeInTree({
+    required String employeeId,
+    required String? newManagerId,
+    int? insertIndex,
+  }) async {
+    if (!isAdmin) {
+      return '权限不足：仅超级管理员可调整组织结构';
+    }
+    final Employee? moving = _forest.byId[employeeId];
+    try {
+      final List<Employee> next = ForestMutator.moveEmployee(
+        _forest.allEmployees,
+        employeeId: employeeId,
+        newManagerId: newManagerId,
+        insertIndex: insertIndex,
+      );
+      return await _commitEmployees(
+        next,
+        actionDescription: '调整 ${moving?.name ?? employeeId} 的组织位置',
+      );
+    } on StateError catch (err) {
+      return err.message;
+    }
+  }
+
+  /// 超级管理员：新增下属或独立根节点员工。
+  ///
+  /// @param newEmployee 新员工实体。
+  /// @returns 成功返回 null，校验失败返回中文提示。
+  Future<String?> addEmployeeInTree(Employee newEmployee) async {
+    if (!isAdmin) {
+      return '权限不足：仅超级管理员可新增员工';
+    }
+    try {
+      final List<Employee> next = ForestMutator.addEmployee(
+        _forest.allEmployees,
+        newEmployee,
+      );
+      return await _commitEmployees(
+        next,
+        actionDescription: '新增员工 ${newEmployee.name}',
+      );
+    } on StateError catch (err) {
+      return err.message;
+    }
+  }
+
+  /// 超级管理员：全字段编辑指定员工信息。
+  ///
+  /// @param updated 编辑后的员工实体。
+  /// @returns 成功返回 null，校验失败返回中文提示。
+  Future<String?> updateEmployeeByAdmin(Employee updated) async {
+    if (!isAdmin) {
+      return '权限不足：仅超级管理员可编辑他人档案';
+    }
+    try {
+      final List<Employee> next = ForestMutator.updateEmployee(
+        _forest.allEmployees,
+        updated,
+      );
+      return await _commitEmployees(
+        next,
+        actionDescription: '修改 ${updated.name} 档案',
+      );
+    } on StateError catch (err) {
+      return err.message;
+    }
+  }
+
+  /// 超级管理员：按用户所选策略删除指定员工节点。
+  ///
+  /// @param employeeId 目标员工 id。
+  /// @param strategy 删除策略（连同子树删除 / 仅删本人下属上移）。
+  /// @returns 成功返回 null，失败返回中文提示。
+  Future<String?> deleteEmployeeInTree({
+    required String employeeId,
+    required DeleteStrategy strategy,
+  }) async {
+    if (!isAdmin) {
+      return '权限不足：仅超级管理员可删除成员';
+    }
+    if (_currentUser?.id == employeeId) {
+      return '不能删除当前正在登录的管理员账号';
+    }
+    final Employee? target = _forest.byId[employeeId];
+    try {
+      final List<Employee> next = ForestMutator.deleteEmployee(
+        _forest.allEmployees,
+        employeeId: employeeId,
+        strategy: strategy,
+      );
+      return await _commitEmployees(
+        next,
+        actionDescription: '删除成员 ${target?.name ?? employeeId}',
+      );
+    } on StateError catch (err) {
+      return err.message;
+    }
+  }
+
+  /// 撤销上一步组织结构或成员增删改操作并立即持久化。
+  ///
+  /// @returns 成功返回撤销的操作描述，无撤销项或失败返回提示。
+  Future<String> undoTreeChange() async {
+    if (!isAdmin || _undoStack.isEmpty) {
+      return '当前没有可撤销的操作';
+    }
+    final TreeHistorySnapshot snap = _undoStack.removeLast();
+    _redoStack.add(
+      TreeHistorySnapshot(
+        employees: _forest.allEmployees,
+        description: snap.description,
+      ),
+    );
+    await _commitEmployees(
+      snap.employees,
+      actionDescription: snap.description,
+      recordUndo: false,
+    );
+    return '已撤销：${snap.description}';
+  }
+
+  /// 重做已撤销的操作并立即持久化。
+  ///
+  /// @returns 成功返回重做的操作描述。
+  Future<String> redoTreeChange() async {
+    if (!isAdmin || _redoStack.isEmpty) {
+      return '当前没有可重做的操作';
+    }
+    final TreeHistorySnapshot snap = _redoStack.removeLast();
+    _undoStack.add(
+      TreeHistorySnapshot(
+        employees: _forest.allEmployees,
+        description: snap.description,
+      ),
+    );
+    await _commitEmployees(
+      snap.employees,
+      actionDescription: snap.description,
+      recordUndo: false,
+    );
+    return '已重做：${snap.description}';
+  }
+
+  /// 查询指定员工今日考勤打卡记录（跨天隔离）。
+  ///
+  /// @param employeeId 员工 id。
+  /// @param now 可选基准时间。
+  /// @returns 今日 [AttendanceRecord]，尚未打卡则返回 null。
+  AttendanceRecord? getTodayAttendance(String employeeId, {DateTime? now}) {
+    final String todayKey = Employee.formatDateOnly(now ?? DateTime.now());
+    for (final AttendanceRecord r in _attendanceRecords) {
+      if (r.employeeId == employeeId && r.dateKey == todayKey) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /// 当前登录员工执行「上班打卡」或「下班打卡」，同日重复打卡自动更新而非新增重复行。
+  ///
+  /// @param isClockOut true 表示下班打卡，false 表示上班打卡。
+  /// @param now 可选注入时间（主要用于测试）。
+  /// @returns 成功返回打卡结果描述，异常返回错误提示。
+  Future<String> punchAttendance({
+    required bool isClockOut,
+    DateTime? now,
+  }) async {
+    final Employee? self = _currentUser;
+    if (self == null) {
+      return '请先登录后再打卡';
+    }
+    final DateTime stamp = now ?? DateTime.now();
+    final String dateKey = Employee.formatDateOnly(stamp);
+    final String timeText =
+        '${stamp.hour.toString().padLeft(2, '0')}:'
+        '${stamp.minute.toString().padLeft(2, '0')}:'
+        '${stamp.second.toString().padLeft(2, '0')}';
+
+    final AttendanceRecord? existing = getTodayAttendance(self.id, now: stamp);
+    final String? nextClockIn = isClockOut
+        ? existing?.clockInTime
+        : (existing?.clockInTime ?? timeText);
+    final String? nextClockOut = isClockOut ? timeText : existing?.clockOutTime;
+    final AttendanceStatus nextStatus = _attendanceRules.evaluateStatus(
+      nextClockIn,
+      nextClockOut,
+    );
+
+    final AttendanceRecord updatedRecord = AttendanceRecord(
+      employeeId: self.id,
+      dateKey: dateKey,
+      clockInTime: nextClockIn,
+      clockOutTime: nextClockOut,
+      status: nextStatus,
+    );
+
+    final List<AttendanceRecord> nextList = _attendanceRecords
+        .where(
+          (AttendanceRecord r) =>
+              !(r.employeeId == self.id && r.dateKey == dateKey),
+        )
+        .toList()
+      ..add(updatedRecord);
+
+    await attendanceRepository.saveAll(nextList);
+    _attendanceRecords = List<AttendanceRecord>.unmodifiable(nextList);
+    _syncStatus = SyncStatusState.unsynced;
+    notifyListeners();
+    return '${isClockOut ? "下班" : "上班"}打卡成功（$timeText · 状态：${nextStatus.label}）';
+  }
+
+  /// 超级管理员更新考勤判定规则并持久化到 `settings.txt`。
+  ///
+  /// @param config 新的考勤规则配置。
+  /// @returns 异步保存完成后的 Future。
+  Future<void> updateAttendanceRules(AttendanceRuleConfig config) async {
+    if (!isAdmin) {
+      throw StateError('权限不足：仅管理员可修改考勤规则');
+    }
+    _attendanceRules = config;
+    final Map<String, String> all = await settingsStorage.readAll();
+    all.addAll(config.toMap());
+    await settingsStorage.saveAll(all);
+    notifyListeners();
+  }
+
+  /// 超级管理员更新服务端同步地址与 HTTP 代理配置并持久化。
+  ///
+  /// @param config 新的网络配置。
+  /// @returns 异步保存完成后的 Future。
+  Future<void> updateNetworkConfig(NetworkSyncConfig config) async {
+    if (!isAdmin) {
+      throw StateError('权限不足：仅管理员可修改同步与代理配置');
+    }
+    _networkConfig = config;
+    final Map<String, String> all = await settingsStorage.readAll();
+    all.addAll(config.toMap());
+    await settingsStorage.saveAll(all);
+    notifyListeners();
+  }
+
+  /// 测试与 Mock 服务端的网络连通性，返回中文延迟或失败信息。
+  ///
+  /// @returns 成功返回包含耗时毫秒的提示；失败抛出异常信息。
+  Future<String> testServerConnection() async {
+    final int ms = await remoteSyncDataSource.testConnection(_networkConfig);
+    return '连接成功（响应延迟 ${ms}ms · ${_networkConfig.baseUrl}）';
+  }
+
+  /// 与服务端执行双向数据同步（离线可用，失败不破坏本地数据）。
+  ///
+  /// @returns 同步结果 [SyncOutcome]。
+  Future<SyncOutcome> syncWithServer() async {
+    _syncStatus = SyncStatusState.syncing;
+    notifyListeners();
+    try {
+      final result = await remoteSyncDataSource.synchronize(
+        config: _networkConfig,
+        localEmployees: _forest.allEmployees,
+        localAttendance: _attendanceRecords,
+      );
+      await repository.saveAll(result.mergedEmployees);
+      await attendanceRepository.saveAll(result.mergedAttendance);
+
+      _forest = OrganizationForest.fromEmployees(result.mergedEmployees);
+      if (_currentUser != null) {
+        _currentUser = _forest.byId[_currentUser!.id];
+      }
+      _attendanceRecords =
+          List<AttendanceRecord>.unmodifiable(result.mergedAttendance);
+      _validation = _forest.validate();
+      _syncStatus = SyncStatusState.synced;
+      _lastSyncOutcome = result.outcome;
+      _appendSyncLog(result.outcome.message);
+      for (final String conflict in result.outcome.conflictLogs) {
+        _appendSyncLog(conflict);
+      }
+      notifyListeners();
+      return result.outcome;
+    } catch (error) {
+      _syncStatus = SyncStatusState.unsynced;
+      final SyncOutcome failed = SyncOutcome(
+        success: false,
+        pushedCount: 0,
+        pulledCount: 0,
+        conflictLogs: const <String>[],
+        message: '离线或连接失败，本地数据完好：$error',
+        timestamp: DateTime.now().toUtc(),
+      );
+      _lastSyncOutcome = failed;
+      _appendSyncLog(failed.message);
+      notifyListeners();
+      return failed;
     }
   }
 
   /// 超级管理员触发手工文本数据备份。
   ///
-  /// @returns 备份成功返回新生成的 [File]；非管理员调用将抛出 [StateError]。
+  /// @returns 备份文件对象。
   Future<File> createManualBackup() async {
     if (!isAdmin) {
       throw StateError('权限不足：仅超级管理员可执行全员数据备份');
@@ -245,10 +725,63 @@ class AppState extends ChangeNotifier {
     return repository.backupNow();
   }
 
+  /// 超级管理员列出所有历史备份文本文件（按时间倒序）。
+  ///
+  /// @returns 备份文件列表。
+  Future<List<File>> listBackups() async {
+    final Directory dir = repository.localDataSource.paths.backupDir;
+    if (!await dir.exists()) {
+      return const <File>[];
+    }
+    final List<File> files = await dir
+        .list()
+        .where((FileSystemEntity e) => e is File && e.path.endsWith('.txt'))
+        .cast<File>()
+        .toList();
+    files.sort((File a, File b) => b.path.compareTo(a.path));
+    return files;
+  }
+
+  /// 超级管理员从指定备份文本文件恢复员工数据。
+  ///
+  /// @param backupFile 选中的备份文件。
+  /// @returns 成功返回恢复人数说明，失败抛出异常。
+  Future<String> restoreFromBackup(File backupFile) async {
+    if (!isAdmin) {
+      throw StateError('权限不足：仅超级管理员可执行备份恢复');
+    }
+    final List<String> lines = await backupFile.readAsLines();
+    final EmployeeLoadResult parsed = LocalEmployeeDataSource.parseLines(lines);
+    if (parsed.employees.isEmpty) {
+      throw const FormatException('所选备份文件中未包含有效员工记录');
+    }
+    await _commitEmployees(
+      parsed.employees,
+      actionDescription: '从备份恢复全员数据',
+    );
+    return '已从备份恢复 ${parsed.employees.length} 名员工记录';
+  }
+
+  /// 向同步日志头部追加带时间戳的日志行。
+  ///
+  /// @param message 日志文案。
+  /// @returns 无返回值。
+  void _appendSyncLog(String message) {
+    final DateTime t = DateTime.now();
+    final String hhmmss =
+        '${t.hour.toString().padLeft(2, '0')}:'
+        '${t.minute.toString().padLeft(2, '0')}:'
+        '${t.second.toString().padLeft(2, '0')}';
+    _syncLogs.insert(0, '[$hhmmss] $message');
+    if (_syncLogs.length > 50) {
+      _syncLogs.removeLast();
+    }
+  }
+
   /// 按忽略大小写方式在索引中查找对应工号的员工。
   ///
-  /// @param normalizedNo 已转大写的目标工号。
-  /// @returns 命中的 [Employee]，未命中返回 null。
+  /// @param normalizedNo 已转大写的工号。
+  /// @returns 匹配的 [Employee] 或 null。
   Employee? _findByEmployeeNoCaseInsensitive(String normalizedNo) {
     final Employee? direct = _forest.byEmployeeNo[normalizedNo];
     if (direct != null) {

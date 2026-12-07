@@ -20,6 +20,10 @@ dependencies:
   intl: ^0.20.2
   window_manager: ^0.5.1
   dynamic_color: ^1.8.1
+  fl_chart: ^1.1.1
+  excel: ^4.0.6
+  file_selector: ^1.0.3
+  image: ^4.3.0
 
 dev_dependencies:
   flutter_test:

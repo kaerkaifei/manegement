@@ -2,10 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
-import 'package:enterprise_hr_system/ui/pages/admin_org_overview_page.dart';
+import 'package:enterprise_hr_system/ui/pages/attendance_page.dart';
 import 'package:enterprise_hr_system/ui/pages/my_profile_page.dart';
+import 'package:enterprise_hr_system/ui/pages/org_tree_canvas_page.dart';
+import 'package:enterprise_hr_system/ui/pages/people_query_page.dart';
 import 'package:enterprise_hr_system/ui/pages/settings_page.dart';
-import 'package:enterprise_hr_system/ui/pages/stage_placeholder_page.dart';
 
 /// 一级导航目的地定义，统一驱动横屏侧栏 [NavigationRail] 与竖屏底栏 [NavigationBar]。
 class _ShellDestination {
@@ -73,29 +74,19 @@ class _AppShellPageState extends State<AppShellPage> {
           label: '组织树',
           icon: Icons.account_tree_outlined,
           selectedIcon: Icons.account_tree,
-          page: AdminOrgOverviewPage(),
+          page: OrgTreeCanvasPage(),
         ),
         _ShellDestination(
           label: '人员查询',
           icon: Icons.manage_search_outlined,
           selectedIcon: Icons.manage_search,
-          page: StagePlaceholderPage(
-            title: '人员查询与排序',
-            stageLabel: 'P4 人员视图',
-            description: '将提供按姓名查本人/上司/下属、按入职日期区间查询、全员入职日期排序与简历式详情页。',
-            icon: Icons.manage_search_rounded,
-          ),
+          page: PeopleQueryPage(),
         ),
         _ShellDestination(
           label: '考勤管理',
           icon: Icons.fact_check_outlined,
           selectedIcon: Icons.fact_check,
-          page: StagePlaceholderPage(
-            title: '考勤打卡与全员统计',
-            stageLabel: 'P5 考勤与导出',
-            description: '将提供上下班打卡、月度出勤统计、部门筛选与多 Sheet Excel(.xlsx) 导出。',
-            icon: Icons.fact_check_rounded,
-          ),
+          page: AttendancePage(),
         ),
         _ShellDestination(
           label: '我的信息',
@@ -124,12 +115,7 @@ class _AppShellPageState extends State<AppShellPage> {
         label: '我的考勤',
         icon: Icons.access_time_outlined,
         selectedIcon: Icons.access_time_filled,
-        page: StagePlaceholderPage(
-          title: '我的考勤打卡',
-          stageLabel: 'P5 考勤模块',
-          description: '将提供本人每日上下班打卡记录与个人月度出勤率统计。',
-          icon: Icons.access_time_rounded,
-        ),
+        page: AttendancePage(),
       ),
       _ShellDestination(
         label: '外观与账号',
@@ -196,7 +182,7 @@ class _AppShellPageState extends State<AppShellPage> {
               ),
               child: ClipRRect(
                 borderRadius: contentRadius,
-                // 使用 IndexedStack 实现零转场动画切换并保持各一级页面滚动状态。
+                // 使用 IndexedStack 实现零转场动画切换并保持各一级页面状态。
                 child: IndexedStack(
                   index: _selectedIndex,
                   children: destinations

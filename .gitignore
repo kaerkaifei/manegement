@@ -56,3 +56,8 @@ app.*.map.json
 *.jks
 local.properties
 hrsystem/
+
+# Mock server runtime & dart tool
+server/.dart_tool/
+server/data_snapshot.json
+server/data_snapshot.json.tmp

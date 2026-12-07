@@ -1,0 +1,11 @@
+name: enterprise_hr_mock_server
+description: "企业人事管理系统最小 Mock 同步服务端（Shelf，单命令启动）"
+publish_to: 'none'
+version: 1.0.0
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  shelf: ^1.4.2
+  shelf_router: ^1.1.4
