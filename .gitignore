@@ -55,7 +55,8 @@ app.*.map.json
 *.p12
 *.jks
 local.properties
-hrsystem/
+# 仅忽略项目根目录下的运行时数据目录，避免误伤 com/hrsystem/... 安卓包路径
+/hrsystem/
 
 # Android Gradle 构建输出
 android/build/
