@@ -1,5 +1,77 @@
 import 'package:enterprise_hr_system/models/employee.dart';
 
+/// 内部邮件业务类型枚举。
+enum MailType {
+  /// 普通文本邮件。
+  normal,
+
+  /// 密码修改申请（员工 -> 超级管理员）。
+  passwordReset,
+
+  /// 人事审批单（转正 / 调岗 / 离职）。
+  hrApproval,
+
+  /// 请假审批单（年假 / 事假 / 病假 / 调休）。
+  leaveApproval,
+
+  /// 全员公告广播（管理员 -> 全员）。
+  announcement;
+
+  /// 中文显示名称。
+  String get label => switch (this) {
+        MailType.normal => '普通邮件',
+        MailType.passwordReset => '改密申请',
+        MailType.hrApproval => '人事审批',
+        MailType.leaveApproval => '请假审批',
+        MailType.announcement => '全员公告',
+      };
+
+  /// 从序列化编码解析邮件类型。
+  static MailType fromCode(String raw) {
+    final String code = raw.trim();
+    for (final MailType v in MailType.values) {
+      if (v.name == code) {
+        return v;
+      }
+    }
+    return MailType.normal;
+  }
+}
+
+/// 邮件关联操作/审批状态。
+enum MailActionStatus {
+  /// 无待办动作。
+  none,
+
+  /// 待处理 / 待审批。
+  pending,
+
+  /// 已通过 / 已完成。
+  approved,
+
+  /// 已驳回。
+  rejected;
+
+  /// 中文状态标签。
+  String get label => switch (this) {
+        MailActionStatus.none => '',
+        MailActionStatus.pending => '待审批',
+        MailActionStatus.approved => '已通过',
+        MailActionStatus.rejected => '已驳回',
+      };
+
+  /// 从序列化编码解析状态。
+  static MailActionStatus fromCode(String raw) {
+    final String code = raw.trim();
+    for (final MailActionStatus v in MailActionStatus.values) {
+      if (v.name == code) {
+        return v;
+      }
+    }
+    return MailActionStatus.none;
+  }
+}
+
 /// 企业内部纯文本邮件实体（落盘于 `mails.txt`，字段以 `|` 分隔）。
 class MailMessage {
   /// 邮件唯一标识。
@@ -35,6 +107,18 @@ class MailMessage {
   /// 收件人是否已读。
   final bool isRead;
 
+  /// 邮件业务类型。
+  final MailType type;
+
+  /// 审批/操作状态。
+  final MailActionStatus actionStatus;
+
+  /// 结构化附加参数（JSON 字符串，用于审批卡片展示与状态自动回写）。
+  final String payloadJson;
+
+  /// 处理回执说明（处理人、处理时间等）。
+  final String handledNote;
+
   /// 构造邮件消息实体。
   ///
   /// @param id 邮件 ID。
@@ -60,20 +144,29 @@ class MailMessage {
     required this.body,
     required this.sentAt,
     this.isRead = false,
+    this.type = MailType.normal,
+    this.actionStatus = MailActionStatus.none,
+    this.payloadJson = '',
+    this.handledNote = '',
   });
 
   /// `mails.txt` 首行字段注释头。
   static const String textHeaderComment =
-      '# id|senderId|senderNo|senderName|recipientId|recipientNo|recipientName|subject|body|sentAt(ISO8601)|isRead(0/1)';
+      '# id|senderId|senderNo|senderName|recipientId|recipientNo|recipientName|subject|body|sentAt(ISO8601)|isRead(0/1)|type|actionStatus|payloadJson|handledNote';
 
-  /// 期望列数。
-  static const int expectedColumnCount = 11;
+  /// 期望列数（兼容旧 11 列与新 15 列）。
+  static const int expectedColumnCount = 15;
+  static const int legacyColumnCount = 11;
 
   /// 返回修改部分字段后的不可变副本。
   ///
   /// @param isRead 可选已读状态。
   /// @returns 新的 [MailMessage] 实例。
-  MailMessage copyWith({bool? isRead}) {
+  MailMessage copyWith({
+    bool? isRead,
+    MailActionStatus? actionStatus,
+    String? handledNote,
+  }) {
     return MailMessage(
       id: id,
       senderId: senderId,
@@ -86,6 +179,10 @@ class MailMessage {
       body: body,
       sentAt: sentAt,
       isRead: isRead ?? this.isRead,
+      type: type,
+      actionStatus: actionStatus ?? this.actionStatus,
+      payloadJson: payloadJson,
+      handledNote: handledNote ?? this.handledNote,
     );
   }
 
@@ -125,6 +222,10 @@ class MailMessage {
       _escapeText(body),
       sentAt.toUtc().toIso8601String(),
       isRead ? '1' : '0',
+      type.name,
+      actionStatus.name,
+      _escapeText(payloadJson),
+      _escapeText(handledNote),
     ].join(textRecordDelimiter);
   }
 
@@ -134,7 +235,8 @@ class MailMessage {
   /// @returns 解析后的 [MailMessage] 实例。
   static MailMessage fromTextLine(String line) {
     final List<String> parts = line.split(textRecordDelimiter);
-    if (parts.length != expectedColumnCount) {
+    if (parts.length != expectedColumnCount &&
+        parts.length != legacyColumnCount) {
       throw FormatException(
         '邮件记录列数异常：期望 $expectedColumnCount 列，实际 ${parts.length} 列',
       );
@@ -147,6 +249,7 @@ class MailMessage {
     }
     final DateTime parsedSentAt =
         DateTime.tryParse(parts[9].trim())?.toUtc() ?? DateTime.now().toUtc();
+    final bool hasExtended = parts.length >= expectedColumnCount;
     return MailMessage(
       id: id,
       senderId: senderId,
@@ -159,6 +262,12 @@ class MailMessage {
       body: _unescapeText(parts[8]),
       sentAt: parsedSentAt,
       isRead: parts[10].trim() == '1',
+      type: hasExtended ? MailType.fromCode(parts[11]) : MailType.normal,
+      actionStatus: hasExtended
+          ? MailActionStatus.fromCode(parts[12])
+          : MailActionStatus.none,
+      payloadJson: hasExtended ? _unescapeText(parts[13]) : '',
+      handledNote: hasExtended ? _unescapeText(parts[14]) : '',
     );
   }
 }

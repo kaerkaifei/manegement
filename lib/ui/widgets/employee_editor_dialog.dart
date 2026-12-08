@@ -69,6 +69,7 @@ Future<Employee?> showEmployeeEditorDialog(
   bool married = editingEmployee?.married ?? false;
   bool resigned = editingEmployee?.resigned ?? false;
   EmployeeRole role = editingEmployee?.role ?? EmployeeRole.user;
+  String jobLevel = editingEmployee?.jobLevel ?? 'P5';
   final String? selectedManagerId =
       isEditing ? editingEmployee.managerId : defaultManagerId;
   String? errorText;
@@ -131,6 +132,7 @@ Future<Employee?> showEmployeeEditorDialog(
                     email: emailCtrl.text.trim(),
                     address: addrCtrl.text.trim(),
                     role: role,
+                    jobLevel: jobLevel,
                     remark: remarkCtrl.text.trim().isEmpty
                         ? null
                         : remarkCtrl.text.trim(),
@@ -167,6 +169,7 @@ Future<Employee?> showEmployeeEditorDialog(
                         ? null
                         : remarkCtrl.text.trim(),
                     updatedAt: DateTime.now().toUtc(),
+                    jobLevel: jobLevel,
                   );
 
             final String? err = isEditing
@@ -329,6 +332,29 @@ Future<Employee?> showEmployeeEditorDialog(
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: JobLevelSpec.normalize(jobLevel),
+                      decoration: InputDecoration(
+                        labelText: '职位层级（仅作工资与绩效考核依据）',
+                        border: OutlineInputBorder(
+                          borderRadius: StyleString.pillRadius,
+                        ),
+                      ),
+                      items: JobLevelSpec.allLevels
+                          .map(
+                            (String lv) => DropdownMenuItem<String>(
+                              value: lv,
+                              child: Text(JobLevelSpec.labelOf(lv)),
+                            ),
+                          )
+                          .toList(growable: false),
+                      onChanged: (String? v) {
+                        if (v != null) {
+                          setModalState(() => jobLevel = v);
+                        }
+                      },
                     ),
                     const SizedBox(height: 10),
                     TextField(

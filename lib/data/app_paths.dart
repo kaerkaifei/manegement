@@ -69,6 +69,15 @@ class AppPaths {
   /// @returns 邮件数据 [File] 对象。
   File get mailsFile => File(p.join(rootDir.path, 'mails.txt'));
 
+  /// 审计日志记录文件路径（`audit_logs.txt`）。
+  File get auditLogsFile => File(p.join(rootDir.path, 'audit_logs.txt'));
+
+  /// 实习生独立档案文件路径（`interns.txt`，与正式员工库隔离）。
+  File get internsFile => File(p.join(rootDir.path, 'interns.txt'));
+
+  /// 员工请假审批台账文件路径（`leaves.txt`）。
+  File get leavesFile => File(p.join(rootDir.path, 'leaves.txt'));
+
   /// 员工头像图片存储目录（`photos/`）。
   ///
   /// @returns 头像目录 [Directory] 对象。

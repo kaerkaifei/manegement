@@ -28,6 +28,110 @@ enum EmployeeRole {
 /// 文本字段分隔符常量（employees.txt 与 attendance.txt 统一使用竖线分隔）。
 const String textRecordDelimiter = '|';
 
+/// 职位层级规范与基准薪酬配置（层级高低不严格对应上下属关系，仅作为工资与绩效考核划分依据）。
+class JobLevelSpec {
+  /// 全部可选职位层级列表（专业序列 P4-P9 + 管理序列 M1-M5）。
+  static const List<String> allLevels = <String>[
+    'P4',
+    'P5',
+    'P6',
+    'P7',
+    'P8',
+    'P9',
+    'M1',
+    'M2',
+    'M3',
+    'M4',
+    'M5',
+  ];
+
+  /// 各层级对应的中文名称。
+  static const Map<String, String> labels = <String, String>{
+    'P4': 'P4 · 初级专员',
+    'P5': 'P5 · 中级专员',
+    'P6': 'P6 · 高级专员',
+    'P7': 'P7 · 资深专家',
+    'P8': 'P8 · 首席专家',
+    'P9': 'P9 · 科学家',
+    'M1': 'M1 · 主管',
+    'M2': 'M2 · 部门经理',
+    'M3': 'M3 · 总监',
+    'M4': 'M4 · 副总裁',
+    'M5': 'M5 · 总裁',
+  };
+
+  /// 各层级对应的月度基本工资标准（元）。
+  static const Map<String, int> baseMonthlySalary = <String, int>{
+    'P4': 9000,
+    'P5': 13000,
+    'P6': 18000,
+    'P7': 25000,
+    'P8': 34000,
+    'P9': 45000,
+    'M1': 22000,
+    'M2': 30000,
+    'M3': 42000,
+    'M4': 58000,
+    'M5': 80000,
+  };
+
+  /// 规范化层级编码；非法值安全回退为 `P5`。
+  static String normalize(String? raw) {
+    final String code = (raw ?? '').trim().toUpperCase();
+    return allLevels.contains(code) ? code : 'P5';
+  }
+
+  /// 获取层级展示文案。
+  static String labelOf(String level) {
+    final String norm = normalize(level);
+    return labels[norm] ?? norm;
+  }
+
+  /// 获取层级对应的基本月薪（元）。
+  static int baseSalaryOf(String level) {
+    final String norm = normalize(level);
+    return baseMonthlySalary[norm] ?? 13000;
+  }
+
+  /// 判断是否为管理序列（M 序列）。
+  static bool isManagement(String level) {
+    return normalize(level).startsWith('M');
+  }
+
+  /// 根据职位名称与系统角色推算兼容旧数据的默认层级。
+  static String inferDefault(String position, EmployeeRole role) {
+    final String p = position.trim();
+    if (p.contains('总裁') || p.contains('董事长') || p.toUpperCase().contains('CEO')) {
+      return 'M5';
+    }
+    if (p.contains('副总裁') || p.toUpperCase().contains('VP')) {
+      return 'M4';
+    }
+    if (p.contains('总监')) {
+      return 'M3';
+    }
+    if (p.contains('经理')) {
+      return 'M2';
+    }
+    if (p.contains('主管') || p.contains('组长') || p.contains('负责人')) {
+      return 'M1';
+    }
+    if (p.contains('首席') || p.contains('科学家')) {
+      return 'P8';
+    }
+    if (p.contains('资深') || p.contains('专家') || p.contains('架构')) {
+      return 'P7';
+    }
+    if (p.contains('高级')) {
+      return 'P6';
+    }
+    if (role == EmployeeRole.admin) {
+      return 'M2';
+    }
+    return 'P5';
+  }
+}
+
 /// 员工领域实体，字段顺序与 `employees.txt` 文本文件列顺序严格一一对应。
 class Employee {
   /// 员工唯一标识（稳定不变，用于树节点父子指针引用）。
@@ -87,6 +191,9 @@ class Employee {
   /// 记录最后修改时间（UTC 时间戳，用于服务端同步与冲突比较）。
   final DateTime updatedAt;
 
+  /// 职位层级（如 `P5`、`M2`，仅作工资与绩效考核划分依据）。
+  final String jobLevel;
+
   /// 构造不可变员工实体对象。
   ///
   /// @param id 员工唯一标识。
@@ -128,14 +235,16 @@ class Employee {
     required this.passwordHash,
     required this.remark,
     required this.updatedAt,
+    this.jobLevel = 'P5',
   });
 
   /// `employees.txt` 文本文件首行字段说明注释头。
   static const String textHeaderComment =
-      '# id|employeeNo|name|gender|department|hireDate(YYYY-MM-DD)|married(0/1)|address|phone|email|position|resigned(0/1)|avatarFile|managerId|siblingOrder|role(admin/user)|passwordHash|remark|updatedAt(ISO8601)';
+      '# id|employeeNo|name|gender|department|hireDate(YYYY-MM-DD)|married(0/1)|address|phone|email|position|resigned(0/1)|avatarFile|managerId|siblingOrder|role(admin/user)|passwordHash|remark|updatedAt(ISO8601)|jobLevel';
 
-  /// 期望的文本记录列数量（19 列）。
-  static const int expectedColumnCount = 19;
+  /// 期望的文本记录列数量（兼容旧 19 列与新 20 列）。
+  static const int expectedColumnCount = 20;
+  static const int legacyColumnCount = 19;
 
   /// 判断当前员工是否为超级管理员。
   ///
@@ -227,6 +336,7 @@ class Employee {
     String? remark,
     bool clearRemark = false,
     DateTime? updatedAt,
+    String? jobLevel,
   }) {
     return Employee(
       id: id ?? this.id,
@@ -248,6 +358,7 @@ class Employee {
       passwordHash: passwordHash ?? this.passwordHash,
       remark: clearRemark ? null : (remark ?? this.remark),
       updatedAt: updatedAt ?? this.updatedAt,
+      jobLevel: jobLevel ?? this.jobLevel,
     );
   }
 
@@ -326,6 +437,7 @@ class Employee {
       sanitizeField(passwordHash),
       sanitizeField(remark),
       updatedAt.toUtc().toIso8601String(),
+      sanitizeField(jobLevel),
     ];
     return columns.join(textRecordDelimiter);
   }
@@ -336,7 +448,8 @@ class Employee {
   /// @returns 解析成功的 [Employee] 对象；格式损坏时抛出 [FormatException]。
   static Employee fromTextLine(String line) {
     final List<String> parts = line.split(textRecordDelimiter);
-    if (parts.length != expectedColumnCount) {
+    if (parts.length != expectedColumnCount &&
+        parts.length != legacyColumnCount) {
       throw FormatException(
         '员工记录列数异常：期望 $expectedColumnCount 列，实际 ${parts.length} 列',
       );
@@ -361,6 +474,12 @@ class Employee {
     final String managerRaw = unsanitizeField(parts[13]).trim();
     final String remarkRaw = unsanitizeField(parts[17]);
 
+    final EmployeeRole parsedRole = EmployeeRole.fromCode(parts[15]);
+    final String parsedPosition = unsanitizeField(parts[10]).trim();
+    final String parsedLevel = parts.length >= expectedColumnCount
+        ? JobLevelSpec.normalize(unsanitizeField(parts[19]))
+        : JobLevelSpec.inferDefault(parsedPosition, parsedRole);
+
     return Employee(
       id: id,
       employeeNo: employeeNo,
@@ -376,16 +495,17 @@ class Employee {
       address: unsanitizeField(parts[7]),
       phone: unsanitizeField(parts[8]).trim(),
       email: unsanitizeField(parts[9]).trim(),
-      position: unsanitizeField(parts[10]).trim(),
+      position: parsedPosition,
       resigned:
           parts[11].trim() == '1' || parts[11].trim().toLowerCase() == 'true',
       avatarFile: avatarRaw.isEmpty ? null : avatarRaw,
       managerId: managerRaw.isEmpty ? null : managerRaw,
       siblingOrder: parsedOrder,
-      role: EmployeeRole.fromCode(parts[15]),
+      role: parsedRole,
       passwordHash: unsanitizeField(parts[16]).trim(),
       remark: remarkRaw.isEmpty ? null : remarkRaw,
       updatedAt: parsedUpdatedAt,
+      jobLevel: parsedLevel,
     );
   }
 }

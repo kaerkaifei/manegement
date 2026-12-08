@@ -276,6 +276,11 @@ class EmployeeResumePage extends StatelessWidget {
                                 fg: colors.onPrimaryContainer,
                               ),
                               _PillTag(
+                                text: JobLevelSpec.labelOf(emp.jobLevel),
+                                bg: colors.tertiaryContainer,
+                                fg: colors.onTertiaryContainer,
+                              ),
+                              _PillTag(
                                 text: emp.resigned ? '已离职' : '在职',
                                 bg: emp.resigned
                                     ? colors.errorContainer
@@ -293,6 +298,118 @@ class EmployeeResumePage extends StatelessWidget {
                               color: colors.onSurfaceVariant,
                             ),
                           ),
+                          if (appState.isAdmin) ...[
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                AppToolPill(
+                                  label: '修改层级 (${emp.jobLevel})',
+                                  icon: Icons.military_tech_outlined,
+                                  onPressed: () async {
+                                    String selected = JobLevelSpec.normalize(emp.jobLevel);
+                                    final String? picked = await showDialog<String>(
+                                      context: context,
+                                      builder: (BuildContext ctx) {
+                                        return StatefulBuilder(
+                                          builder: (BuildContext ctx, StateSetter setModal) {
+                                            return AlertDialog(
+                                              title: Text('修改 ${emp.name} 的职位层级'),
+                                              content: DropdownButtonFormField<String>(
+                                                initialValue: selected,
+                                                decoration: InputDecoration(
+                                                  labelText: '职位层级（仅作工资与绩效考核依据）',
+                                                  border: OutlineInputBorder(
+                                                    borderRadius: StyleString.pillRadius,
+                                                  ),
+                                                ),
+                                                items: JobLevelSpec.allLevels
+                                                    .map(
+                                                      (String lv) => DropdownMenuItem<String>(
+                                                        value: lv,
+                                                        child: Text(JobLevelSpec.labelOf(lv)),
+                                                      ),
+                                                    )
+                                                    .toList(growable: false),
+                                                onChanged: (String? v) {
+                                                  if (v != null) {
+                                                    setModal(() => selected = v);
+                                                  }
+                                                },
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed: () => Navigator.of(ctx).pop(),
+                                                  child: const Text('取消'),
+                                                ),
+                                                FilledButton(
+                                                  onPressed: () => Navigator.of(ctx).pop(selected),
+                                                  child: const Text('保存层级'),
+                                                ),
+                                              ],
+                                            );
+                                          },
+                                        );
+                                      },
+                                    );
+                                    if (picked == null || !context.mounted) {
+                                      return;
+                                    }
+                                    final String? err =
+                                        await appState.updateJobLevel(emp.id, picked);
+                                    if (!context.mounted) {
+                                      return;
+                                    }
+                                    showAppSnackBar(
+                                      context,
+                                      err ?? '已将 ${emp.name} 层级调整为 $picked',
+                                      isError: err != null,
+                                    );
+                                  },
+                                ),
+                                if (!emp.isAdmin && !emp.resigned)
+                                  AppToolPill(
+                                    label: '提升为超级管理员',
+                                    icon: Icons.admin_panel_settings_outlined,
+                                    onPressed: () async {
+                                      final bool? ok = await showDialog<bool>(
+                                        context: context,
+                                        builder: (BuildContext ctx) => AlertDialog(
+                                          title: const Text('确认提升为超级管理员'),
+                                          content: Text(
+                                            '确定将 ${emp.name}（${emp.employeeNo}）提升为超级管理员吗？',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.of(ctx).pop(false),
+                                              child: const Text('取消'),
+                                            ),
+                                            FilledButton(
+                                              onPressed: () => Navigator.of(ctx).pop(true),
+                                              child: const Text('确认提升'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (ok != true || !context.mounted) {
+                                        return;
+                                      }
+                                      final String? err =
+                                          await appState.promoteToAdmin(emp.id);
+                                      if (!context.mounted) {
+                                        return;
+                                      }
+                                      showAppSnackBar(
+                                        context,
+                                        err ?? '已将 ${emp.name} 提升为超级管理员',
+                                        isError: err != null,
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),

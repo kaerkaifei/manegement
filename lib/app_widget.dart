@@ -8,6 +8,9 @@ import 'package:enterprise_hr_system/theme/theme_provider.dart';
 import 'package:enterprise_hr_system/ui/pages/app_shell_page.dart';
 import 'package:enterprise_hr_system/ui/pages/login_page.dart';
 
+/// 应用顶层全局导航键，用于退出登录时统一清理所有已推入的二级页面栈。
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
 /// 应用顶层根组件：装配亮暗主题、简体中文本地化与登录/主壳路由切换。
 class HrAppWidget extends StatelessWidget {
   /// 构造应用根组件。
@@ -24,6 +27,7 @@ class HrAppWidget extends StatelessWidget {
     final ThemeProvider themeProvider = context.watch<ThemeProvider>();
 
     return MaterialApp(
+      navigatorKey: rootNavigatorKey,
       title: '企业人事管理系统',
       debugShowCheckedModeBanner: false,
       themeMode: themeProvider.themeMode,
@@ -56,17 +60,30 @@ class HrAppWidget extends StatelessWidget {
 }
 
 /// 顶层启动门禁组件：按初始化状态与登录状态展示加载态、错误兜底页、登录页或主壳。
-class _RootGate extends StatelessWidget {
+class _RootGate extends StatefulWidget {
   /// 构造顶层门禁组件。
   const _RootGate();
 
-  /// 根据 [AppState] 当前状态分发对应根界面。
+  @override
+  State<_RootGate> createState() => _RootGateState();
+}
+
+class _RootGateState extends State<_RootGate> {
+  bool _wasLoggedIn = false;
+
+  /// 根据 [AppState] 当前状态分发对应根界面，并在退出登录时自动退回根路由。
   ///
   /// @param context 当前构建上下文。
   /// @returns 加载页、错误重试页、登录页或主壳页面。
   @override
   Widget build(BuildContext context) {
     final AppState appState = context.watch<AppState>();
+    if (_wasLoggedIn && !appState.isLoggedIn) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        rootNavigatorKey.currentState?.popUntil((Route<dynamic> r) => r.isFirst);
+      });
+    }
+    _wasLoggedIn = appState.isLoggedIn;
 
     if (appState.isLoading) {
       return const Scaffold(

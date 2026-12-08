@@ -1196,6 +1196,20 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                     ),
                   ],
                   AppToolPill(
+                    label: '一键整理',
+                    icon: Icons.auto_fix_high_rounded,
+                    tooltip: '重置手动移动位置，使全部节点整齐有序排布',
+                    onPressed: _tidyUpLayout,
+                  ),
+                  AppToolPill(
+                    label: _showTraversalDrawer ? '收起遍历' : '遍历演示',
+                    icon: Icons.play_circle_outline_rounded,
+                    selected: _showTraversalDrawer,
+                    onPressed: () => setState(
+                      () => _showTraversalDrawer = !_showTraversalDrawer,
+                    ),
+                  ),
+                  AppToolPill(
                     label: '展开全部节点',
                     icon: Icons.unfold_more_rounded,
                     tooltip: '一键展开所有层级节点',
@@ -1225,12 +1239,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                     },
                   ),
                   AppToolPill(
-                    label: '一键整理',
-                    icon: Icons.auto_fix_high_rounded,
-                    tooltip: '重置手动移动位置，使全部节点整齐有序排布',
-                    onPressed: _tidyUpLayout,
-                  ),
-                  AppToolPill(
                     label: _hideResigned ? '已隐藏离职' : '显示离职',
                     icon: Icons.person_off_outlined,
                     selected: _hideResigned,
@@ -1238,14 +1246,6 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                       _hideResigned = !_hideResigned;
                       _layoutVersion += 1;
                     }),
-                  ),
-                  AppToolPill(
-                    label: _showTraversalDrawer ? '收起遍历' : '遍历演示',
-                    icon: Icons.play_circle_outline_rounded,
-                    selected: _showTraversalDrawer,
-                    onPressed: () => setState(
-                      () => _showTraversalDrawer = !_showTraversalDrawer,
-                    ),
                   ),
                 ];
 

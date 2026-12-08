@@ -2,13 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
-import 'package:enterprise_hr_system/ui/pages/admin_password_page.dart';
 import 'package:enterprise_hr_system/ui/pages/attendance_page.dart';
 import 'package:enterprise_hr_system/ui/pages/mail_page.dart';
-import 'package:enterprise_hr_system/ui/pages/my_profile_page.dart';
+import 'package:enterprise_hr_system/ui/pages/more_page.dart';
 import 'package:enterprise_hr_system/ui/pages/org_tree_canvas_page.dart';
 import 'package:enterprise_hr_system/ui/pages/people_query_page.dart';
-import 'package:enterprise_hr_system/ui/pages/settings_page.dart';
 
 /// 一级导航目的地定义，统一驱动横屏侧栏 [NavigationRail] 与竖屏底栏 [NavigationBar]。
 class _ShellDestination {
@@ -90,6 +88,12 @@ class _AppShellPageState extends State<AppShellPage> {
           page: PeopleQueryPage(),
         ),
         _ShellDestination(
+          label: '考勤管理',
+          icon: Icons.fact_check_outlined,
+          selectedIcon: Icons.fact_check,
+          page: AttendancePage(),
+        ),
+        _ShellDestination(
           label: '内部邮箱',
           icon: Icons.mail_outline_rounded,
           selectedIcon: Icons.mail_rounded,
@@ -97,40 +101,16 @@ class _AppShellPageState extends State<AppShellPage> {
           showMailBadge: true,
         ),
         _ShellDestination(
-          label: '考勤管理',
-          icon: Icons.fact_check_outlined,
-          selectedIcon: Icons.fact_check,
-          page: AttendancePage(),
-        ),
-        _ShellDestination(
-          label: '密码后台',
-          icon: Icons.admin_panel_settings_outlined,
-          selectedIcon: Icons.admin_panel_settings,
-          page: AdminPasswordPage(),
-        ),
-        _ShellDestination(
-          label: '我的信息',
-          icon: Icons.person_outline_rounded,
-          selectedIcon: Icons.person_rounded,
-          page: MyProfilePage(),
-        ),
-        _ShellDestination(
-          label: '系统设置',
-          icon: Icons.settings_outlined,
-          selectedIcon: Icons.settings,
-          page: SettingsPage(),
+          label: '更多',
+          icon: Icons.apps_outlined,
+          selectedIcon: Icons.apps_rounded,
+          page: MorePage(),
         ),
       ];
     }
 
-    // 普通用户严格权限隔离：仅呈现本人档案、本人考勤、内部邮箱与个人外观设置，不渲染全员管理入口。
+    // 普通用户严格权限隔离：一级导航仅保留我的考勤、内部邮箱与更多（我的信息/设置/绩效/薪酬/请假在更多内）。
     return const <_ShellDestination>[
-      _ShellDestination(
-        label: '我的信息',
-        icon: Icons.person_outline_rounded,
-        selectedIcon: Icons.person_rounded,
-        page: MyProfilePage(),
-      ),
       _ShellDestination(
         label: '我的考勤',
         icon: Icons.access_time_outlined,
@@ -145,10 +125,10 @@ class _AppShellPageState extends State<AppShellPage> {
         showMailBadge: true,
       ),
       _ShellDestination(
-        label: '外观与账号',
-        icon: Icons.settings_outlined,
-        selectedIcon: Icons.settings,
-        page: SettingsPage(),
+        label: '更多',
+        icon: Icons.apps_outlined,
+        selectedIcon: Icons.apps_rounded,
+        page: MorePage(),
       ),
     ];
   }

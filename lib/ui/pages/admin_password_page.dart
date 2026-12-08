@@ -148,15 +148,17 @@ class _AdminPasswordPageState extends State<AdminPasswordPage> {
     }
     final Map<String, String> dirtyMap = _collectDirtyChanges();
 
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          MediaQuery.sizeOf(context).width < 600 ? 10 : 20,
-          16,
-          16,
-        ),
-        child: Column(
+    return Scaffold(
+      appBar: AppBar(title: const Text('密码后台')),
+      body: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            MediaQuery.sizeOf(context).width < 600 ? 10 : 20,
+            16,
+            16,
+          ),
+          child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Wrap(
@@ -280,7 +282,7 @@ class _AdminPasswordPageState extends State<AdminPasswordPage> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                       Text(
-                                        '${emp.department} · ${emp.role.label}${isDefault ? ' · 默认密码' : ''}',
+                                        '${emp.department} · ${emp.role.label} · ${emp.jobLevel}${isDefault ? ' · 默认密码' : ''}',
                                         style: textTheme.bodySmall?.copyWith(
                                           color: isDefault
                                               ? colors.tertiary
@@ -291,6 +293,50 @@ class _AdminPasswordPageState extends State<AdminPasswordPage> {
                                     ],
                                   ),
                                 ),
+                                if (!emp.isAdmin && !emp.resigned) ...[
+                                  const SizedBox(width: 6),
+                                  TextButton.icon(
+                                    onPressed: _isSaving
+                                        ? null
+                                        : () async {
+                                            final bool? ok = await showDialog<bool>(
+                                              context: context,
+                                              builder: (BuildContext ctx) => AlertDialog(
+                                                title: const Text('确认提升为超级管理员'),
+                                                content: Text(
+                                                  '确定将 ${emp.name}（${emp.employeeNo}）提升为超级管理员吗？\n提升后将拥有全量组织管理、审批与密码后台权限。',
+                                                ),
+                                                actions: [
+                                                  TextButton(
+                                                    onPressed: () => Navigator.of(ctx).pop(false),
+                                                    child: const Text('取消'),
+                                                  ),
+                                                  FilledButton(
+                                                    onPressed: () => Navigator.of(ctx).pop(true),
+                                                    child: const Text('确认提升'),
+                                                  ),
+                                                ],
+                                              ),
+                                            );
+                                            if (ok != true || !context.mounted) {
+                                              return;
+                                            }
+                                            final String? err = await context
+                                                .read<AppState>()
+                                                .promoteToAdmin(emp.id);
+                                            if (!context.mounted) {
+                                              return;
+                                            }
+                                            showAppSnackBar(
+                                              context,
+                                              err ?? '已将 ${emp.name} 提升为超级管理员',
+                                              isError: err != null,
+                                            );
+                                          },
+                                    icon: const Icon(Icons.admin_panel_settings_outlined, size: 16),
+                                    label: const Text('设为超管'),
+                                  ),
+                                ],
                               ],
                             );
 
@@ -412,6 +458,7 @@ class _AdminPasswordPageState extends State<AdminPasswordPage> {
                   ),
           ),
         ],
+      ),
       ),
       ),
     );

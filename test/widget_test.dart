@@ -83,7 +83,9 @@ void main() {
     expect(find.text('一键整理'), findsOneWidget);
     expect(find.text('人员查询'), findsOneWidget);
     expect(find.text('考勤管理'), findsOneWidget);
-    expect(find.text('系统设置'), findsOneWidget);
+    expect(find.text('内部邮箱'), findsOneWidget);
+    expect(find.text('更多'), findsOneWidget);
+    expect(find.text('系统设置'), findsNothing);
 
     // 4. 退出后改用普通用户 E0004 登录 -> 严禁渲染全员管理入口
     appState.logout();
@@ -97,8 +99,9 @@ void main() {
     await tester.tap(find.text('登录系统'));
     await tester.pumpAndSettle();
 
-    expect(find.text('我的信息'), findsWidgets);
     expect(find.text('我的考勤'), findsOneWidget);
+    expect(find.text('内部邮箱'), findsOneWidget);
+    expect(find.text('更多'), findsOneWidget);
     expect(find.text('组织树'), findsNothing);
     expect(find.text('人员查询'), findsNothing);
     expect(find.text('系统设置'), findsNothing);
