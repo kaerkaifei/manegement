@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/data/seed_data_generator.dart';
+import 'package:enterprise_hr_system/models/employee.dart';
+import 'package:enterprise_hr_system/models/intern.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/theme/theme_provider.dart';
@@ -87,17 +89,21 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  /// 一键填充演示账号与初始密码，便于快速验证不同角色权限差异。
+  /// 一键登录演示账号：先回填工号与密码，再立即提交。
   ///
-  /// @param employeeNo 演示工号。
-  /// @param password 对应初始密码。
-  /// @returns 无返回值。
-  void _fillDemoAccount(String employeeNo, String password) {
-    _employeeNoController.text = employeeNo;
+  /// @param account 演示工号或实习生临时账号。
+  /// @param password 该账号的内置密码。
+  /// @returns 异步完成提交。
+  Future<void> _quickLogin(String account, String password) async {
+    if (_isSubmitting) {
+      return;
+    }
+    _employeeNoController.text = account;
     _passwordController.text = password;
     setState(() {
       _inlineError = null;
     });
+    await _submit();
   }
 
   /// 循环切换亮色 / 深色 / 跟随系统模式，便于在登录页直接验收主题一致性。
@@ -123,6 +129,18 @@ class _LoginPageState extends State<LoginPage> {
     final TextTheme textTheme = Theme.of(context).textTheme;
     final AppState appState = context.watch<AppState>();
     final ThemeProvider themeProvider = context.watch<ThemeProvider>();
+
+    // 一键登录用到的演示身份：全部在职超管 + 一名普通员工 + 一名实习生。
+    final List<Employee> demoAdmins =
+        appState.adminEmployees
+            .where((Employee e) => !e.resigned)
+            .toList()
+          ..sort((Employee a, Employee b) => a.employeeNo.compareTo(b.employeeNo));
+    final List<Employee> demoNormals = appState.forest.allEmployees
+        .where((Employee e) => !e.isAdmin && !e.resigned)
+        .toList(growable: false);
+    final Employee? demoNormal = demoNormals.isEmpty ? null : demoNormals.first;
+    final Intern? demoIntern = appState.interns.isEmpty ? null : appState.interns.first;
 
     final IconData modeIcon = switch (themeProvider.themeMode) {
       ThemeMode.system => Icons.brightness_auto_outlined,
@@ -296,7 +314,7 @@ class _LoginPageState extends State<LoginPage> {
                         Divider(color: colors.outlineVariant),
                         const SizedBox(height: 12),
                         Text(
-                          '快速填充默认测试账号（全员初始密码均为 123456）：',
+                          '一键登录演示账号（点击即登录，无需手动输入）：',
                           style: textTheme.bodySmall?.copyWith(
                             color: colors.onSurfaceVariant,
                           ),
@@ -306,26 +324,39 @@ class _LoginPageState extends State<LoginPage> {
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            AppToolPill(
-                              label: '超级管理员 E0001',
-                              icon: Icons.admin_panel_settings_outlined,
-                              tooltip:
-                                  '填充管理员账号 E0001 / ${SeedDataGenerator.defaultAdminPassword}',
-                              onPressed: () => _fillDemoAccount(
-                                'E0001',
-                                SeedDataGenerator.defaultAdminPassword,
+                            for (final Employee admin in demoAdmins)
+                              AppToolPill(
+                                label: '${admin.name} · 超管',
+                                icon: Icons.admin_panel_settings_outlined,
+                                tooltip:
+                                    '${admin.employeeNo} · ${admin.position}（${admin.jobLevel}）',
+                                onPressed: () => _quickLogin(
+                                  admin.employeeNo,
+                                  SeedDataGenerator.defaultAdminPassword,
+                                ),
                               ),
-                            ),
-                            AppToolPill(
-                              label: '普通用户 E0004',
-                              icon: Icons.person_outline_rounded,
-                              tooltip:
-                                  '填充普通用户账号 E0004 / ${SeedDataGenerator.defaultUserPassword}',
-                              onPressed: () => _fillDemoAccount(
-                                'E0004',
-                                SeedDataGenerator.defaultUserPassword,
+                            if (demoNormal != null)
+                              AppToolPill(
+                                label: '${demoNormal.name} · 员工',
+                                icon: Icons.person_outline_rounded,
+                                tooltip:
+                                    '${demoNormal.employeeNo} · ${demoNormal.position}（${demoNormal.jobLevel}）',
+                                onPressed: () => _quickLogin(
+                                  demoNormal.employeeNo,
+                                  SeedDataGenerator.defaultUserPassword,
+                                ),
                               ),
-                            ),
+                            if (demoIntern != null)
+                              AppToolPill(
+                                label: '${demoIntern.name} · 实习',
+                                icon: Icons.school_outlined,
+                                tooltip:
+                                    '临时账号 ${demoIntern.tempAccount} · ${demoIntern.position}（仅进实习期档案页）',
+                                onPressed: () => _quickLogin(
+                                  demoIntern.tempAccount,
+                                  demoIntern.tempPasswordPlain,
+                                ),
+                              ),
                           ],
                         ),
                       ],

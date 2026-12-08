@@ -6,6 +6,7 @@ import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/theme/theme_provider.dart';
 import 'package:enterprise_hr_system/ui/pages/app_shell_page.dart';
+import 'package:enterprise_hr_system/ui/pages/intern_portal_page.dart';
 import 'package:enterprise_hr_system/ui/pages/login_page.dart';
 
 /// 应用顶层全局导航键，用于退出登录时统一清理所有已推入的二级页面栈。
@@ -129,6 +130,11 @@ class _RootGateState extends State<_RootGate> {
           ),
         ),
       );
+    }
+
+    // 实习生临时账号会话：档案独立于正式员工库，进入专属实习期档案页。
+    if (appState.isInternSession) {
+      return const InternPortalPage();
     }
 
     return appState.isLoggedIn ? const AppShellPage() : const LoginPage();

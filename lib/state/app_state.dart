@@ -14,6 +14,7 @@ import 'package:enterprise_hr_system/data/settings_storage.dart';
 import 'package:enterprise_hr_system/models/attendance_record.dart';
 import 'package:enterprise_hr_system/models/attendance_rules.dart';
 import 'package:enterprise_hr_system/models/audit_log.dart';
+import 'package:enterprise_hr_system/models/duty_scope.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/intern.dart';
 import 'package:enterprise_hr_system/models/leave_record.dart';
@@ -92,6 +93,12 @@ class AppState extends ChangeNotifier {
 
   /// 当前登录员工；未登录为 null。
   Employee? _currentUser;
+
+  /// 当前登录的实习生临时账号会话；未以实习生身份登录为 null。
+  ///
+  /// 实习生档案独立于正式员工库，因此不写入 [_currentUser]，
+  /// 由根路由分流到独立的实习期档案页。
+  Intern? _currentIntern;
 
   /// 初始化加载标记。
   bool _isLoading = true;
@@ -179,10 +186,20 @@ class AppState extends ChangeNotifier {
   /// @returns 当前登录的 [Employee]，未登录为 null。
   Employee? get currentUser => _currentUser;
 
-  /// 获取是否已完成登录。
+  /// 获取当前已登录的实习生（实习期临时账号会话）。
+  ///
+  /// @returns 当前登录的 [Intern]，非实习生会话为 null。
+  Intern? get currentIntern => _currentIntern;
+
+  /// 获取当前是否为实习生临时账号会话。
+  ///
+  /// @returns 实习生会话返回 true。
+  bool get isInternSession => _currentIntern != null;
+
+  /// 获取是否已完成登录（正式员工或实习生临时账号）。
   ///
   /// @returns 已登录返回 true。
-  bool get isLoggedIn => _currentUser != null;
+  bool get isLoggedIn => _currentUser != null || _currentIntern != null;
 
   /// 获取当前登录者是否为超级管理员。
   ///
@@ -325,16 +342,18 @@ class AppState extends ChangeNotifier {
     }
     final Employee? target = _findByEmployeeNoCaseInsensitive(normalizedNo);
     if (target == null) {
-      // 检查是否为实习生临时账号，给出明确校验反馈。
+      // 正式员工库中查无此人时，回退检索实习生临时账号（独立档案，无正式工号）。
       for (final Intern intern in _interns) {
         if (intern.tempAccount.toUpperCase() == normalizedNo) {
           if (!PasswordHasher.verify(password, intern.passwordHash)) {
             return const LoginResult(success: false, message: '临时账号密码错误，请核对后重试');
           }
+          _currentUser = null;
+          _currentIntern = intern;
+          notifyListeners();
           return LoginResult(
-            success: false,
-            message:
-                '临时账号校验通过：${intern.name}（${intern.tempAccount} · ${intern.department}），当前为实习期临时档案，请待管理员转正分配正式工号后再登录正式系统',
+            success: true,
+            message: '欢迎，${intern.name}（实习生 · ${intern.position}）',
           );
         }
       }
@@ -346,6 +365,7 @@ class AppState extends ChangeNotifier {
     if (!PasswordHasher.verify(password, target.passwordHash)) {
       return const LoginResult(success: false, message: '密码错误，请重新输入');
     }
+    _currentIntern = null;
     _currentUser = target;
     notifyListeners();
     return LoginResult(
@@ -359,6 +379,7 @@ class AppState extends ChangeNotifier {
   /// @returns 无返回值。
   void logout() {
     _currentUser = null;
+    _currentIntern = null;
     notifyListeners();
   }
 
@@ -1132,6 +1153,41 @@ class AppState extends ChangeNotifier {
     return admins.isEmpty ? null : admins.first;
   }
 
+  /// 按业务归口解析申请收件人：先找职责负责人，再回退到指定超管或首位超管。
+  ///
+  /// @param scope 业务归口（系统 / 假期 / 人事）。
+  /// @param preferredAdminId 调用方显式指定的超管 id（优先级最高）。
+  /// @returns 命中的收件人；系统内没有任何超管时返回 null。
+  Employee? resolveDutyOwner(DutyScope scope, {String? preferredAdminId}) {
+    if (preferredAdminId != null) {
+      final Employee? picked = _forest.byId[preferredAdminId];
+      if (picked != null && picked.isAdmin && !picked.resigned) {
+        return picked;
+      }
+    }
+    final Employee? owner =
+        DutyScope.findOwner(_forest.allEmployees, scope);
+    if (owner != null) {
+      return owner;
+    }
+    return _resolveTargetAdmin(null);
+  }
+
+  /// 判断当前登录用户是否为某业务归口的负责人（或唯一拥有全部权限的 CEO）。
+  ///
+  /// @param scope 业务归口。
+  /// @returns 具备该归口处理权限返回 true。
+  bool canHandleDuty(DutyScope scope) {
+    final Employee? me = _currentUser;
+    if (me == null) {
+      return false;
+    }
+    if (DutyScope.ofPosition(me.position) == scope) {
+      return true;
+    }
+    return me.position.contains('首席执行官') && me.isAdmin;
+  }
+
   /// 超级管理员将普通用户提升为超级管理员，并写入审计日志。
   Future<String?> promoteToAdmin(String employeeId) async {
     if (!isAdmin) {
@@ -1215,7 +1271,10 @@ class AppState extends ChangeNotifier {
     if (sender == null) {
       return '请先登录后再发起申请';
     }
-    final Employee? admin = _resolveTargetAdmin(recipientAdminId);
+    final Employee? admin = resolveDutyOwner(
+      DutyScope.system,
+      preferredAdminId: recipientAdminId,
+    );
     if (admin == null) {
       return '当前系统未找到在职超级管理员';
     }
@@ -1314,7 +1373,10 @@ class AppState extends ChangeNotifier {
     if (sender == null) {
       return '请先登录后再发起申请';
     }
-    final Employee? admin = _resolveTargetAdmin(recipientAdminId);
+    final Employee? admin = resolveDutyOwner(
+      DutyScope.hr,
+      preferredAdminId: recipientAdminId,
+    );
     if (admin == null) {
       return '当前系统未找到在职超级管理员';
     }
@@ -1621,7 +1683,10 @@ class AppState extends ChangeNotifier {
     if (cleanReason.isEmpty) {
       return '请填写请假事由';
     }
-    final Employee? admin = _resolveTargetAdmin(recipientAdminId);
+    final Employee? admin = resolveDutyOwner(
+      DutyScope.leave,
+      preferredAdminId: recipientAdminId,
+    );
     if (admin == null) {
       return '当前系统未找到在职超级管理员';
     }

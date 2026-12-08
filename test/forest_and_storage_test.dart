@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:enterprise_hr_system/data/app_paths.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
 import 'package:enterprise_hr_system/data/seed_data_generator.dart';
+import 'package:enterprise_hr_system/models/duty_scope.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/organization_forest.dart';
 import 'package:enterprise_hr_system/utils/password_hasher.dart';
@@ -47,18 +48,38 @@ Employee _makeTestEmployee({
 
 void main() {
   group('种子数据与多叉树森林校验', () {
-    test('种子数据满足人数 > 100、多树森林、含多名管理员与离职人员且结构合法无环', () {
+    test('种子数据满足人数 > 100、CEO 唯一根、超管归口明确且结构合法无环', () {
       final List<Employee> seed = SeedDataGenerator.generate();
       final OrganizationForest forest = OrganizationForest.fromEmployees(seed);
       final ForestValidationResult validation = forest.validate();
 
       expect(seed.length, greaterThan(100));
       expect(forest.totalCount, seed.length);
-      expect(forest.roots.length, greaterThanOrEqualTo(3));
+
+      // 默认数据以 CEO 为唯一根节点（结构仍支持随意改动）
+      expect(forest.roots.length, 1);
+      expect(forest.roots.single.position, contains('CEO'));
+
+      // 超级管理员仅 CEO + 系统 / 假期 / 人事三个归口负责人
+      expect(seed.where((Employee e) => e.isAdmin).length, 4);
+      expect(DutyScope.findOwner(seed, DutyScope.system), isNotNull);
+      expect(DutyScope.findOwner(seed, DutyScope.leave), isNotNull);
+      expect(DutyScope.findOwner(seed, DutyScope.hr), isNotNull);
       expect(
-        seed.where((Employee e) => e.isAdmin).length,
-        greaterThanOrEqualTo(2),
+        DutyScope.findOwner(seed, DutyScope.system)!.id ==
+            DutyScope.findOwner(seed, DutyScope.hr)!.id,
+        isFalse,
       );
+
+      // 每个岗位都应写入具体层级，不允许全部回退成默认 P5
+      expect(
+        seed.every(
+          (Employee e) => JobLevelSpec.allLevels.contains(e.jobLevel),
+        ),
+        isTrue,
+      );
+      expect(seed.map((Employee e) => e.jobLevel).toSet().length, greaterThan(3));
+
       expect(seed.where((Employee e) => e.resigned).isNotEmpty, isTrue);
       expect(validation.isValid, isTrue, reason: validation.errors.join('; '));
 

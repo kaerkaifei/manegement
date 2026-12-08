@@ -2,7 +2,7 @@ name: enterprise_hr_system
 description: "基于角色管理与多叉树森林结构的企业人事管理系统（Flutter 跨平台应用）"
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.3.0+3
 
 environment:
   sdk: ^3.13.5

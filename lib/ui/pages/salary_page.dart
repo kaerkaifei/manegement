@@ -6,6 +6,7 @@ import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/ui/pages/performance_page.dart';
 import 'package:enterprise_hr_system/ui/widgets/app_card.dart';
+import 'package:enterprise_hr_system/ui/widgets/employee_search_picker.dart';
 
 /// 薪酬明细页面：根据职位层级计算基本工资、绩效奖、年终奖与社保公积金扣缴明细。
 class SalaryPage extends StatefulWidget {
@@ -84,29 +85,12 @@ class _SalaryPageState extends State<SalaryPage> {
               children: [
                 if (appState.isAdmin && allActive.isNotEmpty) ...[
                   AppPressCard(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: target.id,
-                      decoration: InputDecoration(
-                        labelText: '查看指定员工薪酬（超级管理员视图）',
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: StyleString.mdRadius,
-                        ),
-                      ),
-                      items: allActive
-                          .map(
-                            (Employee e) => DropdownMenuItem<String>(
-                              value: e.id,
-                              child: Text(
-                                '${e.employeeNo} · ${e.name}（${e.jobLevel} · ${e.department}）',
-                              ),
-                            ),
-                          )
-                          .toList(growable: false),
-                      onChanged: (String? v) {
-                        if (v != null) {
-                          setState(() => _selectedEmployeeId = v);
-                        }
+                    child: EmployeeSearchPicker(
+                      employees: allActive,
+                      selectedId: target.id,
+                      label: '搜索员工并查看薪酬（超级管理员视图）',
+                      onSelected: (String v) {
+                        setState(() => _selectedEmployeeId = v);
                       },
                     ),
                   ),

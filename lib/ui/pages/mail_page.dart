@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:enterprise_hr_system/models/duty_scope.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/mail_message.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
@@ -279,12 +280,12 @@ class _MailPageState extends State<MailPage>
 
   Future<void> _openPasswordResetRequestDialog() async {
     final AppState appState = context.read<AppState>();
-    final List<Employee> admins = appState.adminEmployees;
-    if (admins.isEmpty) {
+    final Employee? owner = appState.resolveDutyOwner(DutyScope.system);
+    if (owner == null) {
       showAppSnackBar(context, '当前未找到在职超级管理员', isError: true);
       return;
     }
-    String selectedAdminId = admins.first.id;
+    final String selectedAdminId = owner.id;
     final TextEditingController reasonCtrl = TextEditingController(
       text: '本人申请修改系统登录密码，请协助重置。',
     );
@@ -302,29 +303,26 @@ class _MailPageState extends State<MailPage>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedAdminId,
-                      decoration: InputDecoration(
-                        labelText: '审批管理员',
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: StyleString.mdRadius,
-                        ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.primaryContainer.withAlpha(140),
+                        borderRadius: StyleString.mdRadius,
                       ),
-                      items: admins
-                          .map(
-                            (Employee a) => DropdownMenuItem<String>(
-                              value: a.id,
-                              child: Text('${a.employeeNo} · ${a.name}'),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.person_outline_rounded, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '收件人：${owner.employeeNo} · ${owner.name}（${owner.position}）',
+                              style: Theme.of(ctx).textTheme.bodySmall,
                             ),
-                          )
-                          .toList(growable: false),
-                      onChanged: (String? v) {
-                        if (v != null) {
-                          setModalState(() => selectedAdminId = v);
-                        }
-                      },
+                          ),
+                        ],
+                      ),
                     ),
+
                     const SizedBox(height: 12),
                     TextField(
                       controller: reasonCtrl,
@@ -380,13 +378,13 @@ class _MailPageState extends State<MailPage>
   Future<void> _openHrApprovalRequestDialog() async {
     final AppState appState = context.read<AppState>();
     final Employee? me = appState.currentUser;
-    final List<Employee> admins = appState.adminEmployees;
-    if (me == null || admins.isEmpty) {
+    final Employee? owner = appState.resolveDutyOwner(DutyScope.hr);
+    if (me == null || owner == null) {
       showAppSnackBar(context, '当前未找到可接收审批的超级管理员', isError: true);
       return;
     }
     String kind = 'transfer';
-    String selectedAdminId = admins.first.id;
+    final String selectedAdminId = owner.id;
     final TextEditingController deptCtrl = TextEditingController(
       text: me.department,
     );
@@ -434,29 +432,26 @@ class _MailPageState extends State<MailPage>
                         },
                       ),
                       const SizedBox(height: 10),
-                      DropdownButtonFormField<String>(
-                        initialValue: selectedAdminId,
-                        decoration: InputDecoration(
-                          labelText: '审批超级管理员',
-                          isDense: true,
-                          border: OutlineInputBorder(
-                            borderRadius: StyleString.mdRadius,
-                          ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: Theme.of(ctx).colorScheme.primaryContainer.withAlpha(140),
+                          borderRadius: StyleString.mdRadius,
                         ),
-                        items: admins
-                            .map(
-                              (Employee a) => DropdownMenuItem<String>(
-                                value: a.id,
-                                child: Text('${a.employeeNo} · ${a.name}'),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.person_outline_rounded, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '收件人：${owner.employeeNo} · ${owner.name}（${owner.position}）',
+                                style: Theme.of(ctx).textTheme.bodySmall,
                               ),
-                            )
-                            .toList(growable: false),
-                        onChanged: (String? v) {
-                          if (v != null) {
-                            setModalState(() => selectedAdminId = v);
-                          }
-                        },
+                            ),
+                          ],
+                        ),
                       ),
+
                       if (kind != 'resign') ...[
                         const SizedBox(height: 10),
                         TextField(
@@ -987,11 +982,11 @@ class _MailPageState extends State<MailPage>
     final List<MailMessage> inbox = appState.inboxForCurrentUser;
     final List<MailMessage> sent = appState.sentForCurrentUser;
     final bool usesDefaultPwd = appState.currentUserUsesDefaultPassword;
-    final Employee? firstAdmin = appState.forest.allEmployees
-        .where((Employee e) => e.isAdmin && e.id != appState.currentUser?.id)
-        .firstOrNull;
+    final Employee? firstAdmin = appState.resolveDutyOwner(DutyScope.system);
 
-    return SafeArea(
+    return Scaffold(
+      // 与其它一级页面保持一致：页面自带不透明底色，避免透出外壳的 primaryContainer 染色。
+      body: SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           16,
@@ -1154,6 +1149,7 @@ class _MailPageState extends State<MailPage>
             ),
           ),
         ],
+      ),
       ),
       ),
     );

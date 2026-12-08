@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:enterprise_hr_system/models/duty_scope.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/leave_record.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
@@ -16,8 +17,8 @@ class LeavePage extends StatelessWidget {
   Future<void> _openApplyLeaveDialog(BuildContext context) async {
     final AppState appState = context.read<AppState>();
     final Employee? me = appState.currentUser;
-    final List<Employee> admins = appState.adminEmployees;
-    if (me == null || admins.isEmpty) {
+    final Employee? owner = appState.resolveDutyOwner(DutyScope.leave);
+    if (me == null || owner == null) {
       showAppSnackBar(context, '未找到可审批的超级管理员', isError: true);
       return;
     }
@@ -25,7 +26,7 @@ class LeavePage extends StatelessWidget {
     LeaveType type = LeaveType.annual;
     DateTime startDate = DateTime.now();
     DateTime endDate = DateTime.now();
-    String selectedAdminId = admins.first.id;
+    final String selectedAdminId = owner.id;
     final TextEditingController reasonCtrl = TextEditingController();
     String? inlineError;
     bool sending = false;
@@ -140,28 +141,24 @@ class LeavePage extends StatelessWidget {
                         style: Theme.of(ctx).textTheme.bodySmall,
                       ),
                       const SizedBox(height: 10),
-                      DropdownButtonFormField<String>(
-                        initialValue: selectedAdminId,
-                        decoration: InputDecoration(
-                          labelText: '审批人（超级管理员）',
-                          isDense: true,
-                          border: OutlineInputBorder(
-                            borderRadius: StyleString.mdRadius,
-                          ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: Theme.of(ctx).colorScheme.primaryContainer.withAlpha(140),
+                          borderRadius: StyleString.mdRadius,
                         ),
-                        items: admins
-                            .map(
-                              (Employee a) => DropdownMenuItem<String>(
-                                value: a.id,
-                                child: Text('${a.employeeNo} · ${a.name}'),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.person_outline_rounded, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '审批人：${owner.employeeNo} · ${owner.name}（${owner.position}）',
+                                style: Theme.of(ctx).textTheme.bodySmall,
                               ),
-                            )
-                            .toList(growable: false),
-                        onChanged: (String? v) {
-                          if (v != null) {
-                            setModalState(() => selectedAdminId = v);
-                          }
-                        },
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 10),
                       TextField(

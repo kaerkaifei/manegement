@@ -8,6 +8,7 @@ import 'package:enterprise_hr_system/data/attendance_repository.dart';
 import 'package:enterprise_hr_system/data/employee_repository.dart';
 import 'package:enterprise_hr_system/data/seed_data_generator.dart';
 import 'package:enterprise_hr_system/data/settings_storage.dart';
+import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/tree_layout.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/theme_provider.dart';
@@ -24,10 +25,36 @@ void main() {
     final SettingsStorage settingsStorage = SettingsStorage(paths.settingsFile);
     themeProvider = ThemeProvider(storage: settingsStorage);
     await themeProvider.load();
+    final EmployeeRepository repository = EmployeeRepository(
+      localDataSource: LocalEmployeeDataSource(paths),
+    );
+    // 画布交互测试固定使用紧凑数据集，避免种子数据规模或结构变化影响拖拽断言。
+    final List<Employee> generated = SeedDataGenerator.generate();
+    final Set<String> keepIds = <String>{
+      'emp_0001',
+      'emp_0002',
+      'emp_0003',
+      'emp_0004',
+      'emp_0005',
+      'emp_0006',
+      'emp_0007',
+    };
+    keepIds.addAll(
+      generated
+          .where(
+            (Employee e) =>
+                (e.managerId == 'emp_0002' || e.managerId == 'emp_0003') &&
+                !e.resigned,
+          )
+          .map((Employee e) => e.id),
+    );
+    await repository.saveAll(
+      generated
+          .where((Employee e) => keepIds.contains(e.id))
+          .toList(growable: false),
+    );
     appState = AppState(
-      repository: EmployeeRepository(
-        localDataSource: LocalEmployeeDataSource(paths),
-      ),
+      repository: repository,
       attendanceRepository: AttendanceRepository(paths: paths),
       settingsStorage: settingsStorage,
     );

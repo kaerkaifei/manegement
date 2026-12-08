@@ -5,6 +5,7 @@ import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/ui/widgets/app_card.dart';
+import 'package:enterprise_hr_system/ui/widgets/employee_search_picker.dart';
 
 /// 绩效考核计算结果（基于职位层级与月度真实考勤）。
 class PerformanceSummary {
@@ -104,29 +105,12 @@ class _PerformancePageState extends State<PerformancePage> {
               children: [
                 if (appState.isAdmin && allActive.isNotEmpty) ...[
                   AppPressCard(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: target.id,
-                      decoration: InputDecoration(
-                        labelText: '查看指定员工绩效（超级管理员视图）',
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: StyleString.mdRadius,
-                        ),
-                      ),
-                      items: allActive
-                          .map(
-                            (Employee e) => DropdownMenuItem<String>(
-                              value: e.id,
-                              child: Text(
-                                '${e.employeeNo} · ${e.name}（${e.jobLevel} · ${e.department}）',
-                              ),
-                            ),
-                          )
-                          .toList(growable: false),
-                      onChanged: (String? v) {
-                        if (v != null) {
-                          setState(() => _selectedEmployeeId = v);
-                        }
+                    child: EmployeeSearchPicker(
+                      employees: allActive,
+                      selectedId: target.id,
+                      label: '搜索员工并查看绩效（超级管理员视图）',
+                      onSelected: (String v) {
+                        setState(() => _selectedEmployeeId = v);
                       },
                     ),
                   ),

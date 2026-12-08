@@ -13,6 +13,7 @@ import 'package:enterprise_hr_system/data/leave_repository.dart';
 import 'package:enterprise_hr_system/data/mail_repository.dart';
 import 'package:enterprise_hr_system/data/seed_data_generator.dart';
 import 'package:enterprise_hr_system/data/settings_storage.dart';
+import 'package:enterprise_hr_system/models/duty_scope.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/models/leave_record.dart';
 import 'package:enterprise_hr_system/models/mail_message.dart';
@@ -70,10 +71,10 @@ void main() {
       isNull,
     );
 
-    // 3. 普通用户 E0005 发起改密申请 + 调岗申请 + 年假申请
+    // 3. 普通用户 E0008 发起改密申请 + 调岗申请 + 年假申请
     appState.logout();
     expect(
-      appState.login('E0005', SeedDataGenerator.defaultUserPassword).success,
+      appState.login('E0008', SeedDataGenerator.defaultUserPassword).success,
       true,
     );
     expect(
@@ -83,8 +84,9 @@ void main() {
       greaterThanOrEqualTo(1),
     );
     expect(appState.mailBadgeCountForCurrentUser, greaterThanOrEqualTo(1));
-    final Employee e5 = appState.currentUser!;
-    final int beforeRemain = appState.annualLeaveRemainingFor(e5);
+    final Employee applicant = appState.currentUser!;
+    expect(applicant.employeeNo, 'E0008');
+    final int beforeRemain = appState.annualLeaveRemainingFor(applicant);
     expect(beforeRemain, greaterThanOrEqualTo(2));
 
     expect(
@@ -111,11 +113,18 @@ void main() {
       isNull,
     );
 
-    // 4. 管理员 E0001 审批所有邮件
+    // 4. 三类申请分别由对应归口负责人处理（不再全部塞给 CEO）
     appState.logout();
+
+    // 4.1 密码修改申请 → 系统与权限管理员
     expect(
-      appState.login('E0001', SeedDataGenerator.defaultAdminPassword).success,
+      appState.login('E0005', SeedDataGenerator.defaultAdminPassword).success,
       true,
+    );
+    expect(
+      appState.canHandleDuty(DutyScope.system),
+      isTrue,
+      reason: 'E0005 应为系统归口负责人',
     );
     final MailMessage pwdMail = appState.inboxForCurrentUser.firstWhere(
       (MailMessage m) => m.type == MailType.passwordReset,
@@ -128,6 +137,13 @@ void main() {
       isNull,
     );
 
+    // 4.2 人事审批 → 人事事务管理员
+    appState.logout();
+    expect(
+      appState.login('E0007', SeedDataGenerator.defaultAdminPassword).success,
+      true,
+    );
+    expect(appState.canHandleDuty(DutyScope.hr), isTrue);
     final MailMessage hrMail = appState.inboxForCurrentUser.firstWhere(
       (MailMessage m) => m.type == MailType.hrApproval,
     );
@@ -135,9 +151,16 @@ void main() {
       await appState.handleHrApprovalMail(mailId: hrMail.id, approve: true),
       isNull,
     );
-    expect(appState.forest.byId['emp_0005']?.department, '架构部');
-    expect(appState.forest.byId['emp_0005']?.position, '高级架构师');
+    expect(appState.forest.byId['emp_0008']?.department, '架构部');
+    expect(appState.forest.byId['emp_0008']?.position, '高级架构师');
 
+    // 4.3 请假申请 → 假期与考勤管理员
+    appState.logout();
+    expect(
+      appState.login('E0006', SeedDataGenerator.defaultAdminPassword).success,
+      true,
+    );
+    expect(appState.canHandleDuty(DutyScope.leave), isTrue);
     final MailMessage leaveMail = appState.inboxForCurrentUser.firstWhere(
       (MailMessage m) => m.type == MailType.leaveApproval,
     );
@@ -149,11 +172,32 @@ void main() {
       isNull,
     );
     expect(
-      appState.annualLeaveRemainingFor(appState.forest.byId['emp_0005']!),
+      appState.annualLeaveRemainingFor(appState.forest.byId['emp_0008']!),
       beforeRemain - 2,
     );
 
-    // 5. 实习生独立档案创建与转正
+    // 4.4 CEO 的收件箱不应收到上述三类业务申请
+    appState.logout();
+    expect(
+      appState.login('E0001', SeedDataGenerator.defaultAdminPassword).success,
+      true,
+    );
+    expect(
+      appState.inboxForCurrentUser.where(
+        (MailMessage m) =>
+            m.type == MailType.passwordReset ||
+            m.type == MailType.hrApproval ||
+            m.type == MailType.leaveApproval,
+      ),
+      isEmpty,
+    );
+
+    // 5. 实习生独立档案创建与转正（人事归口 E0007 负责）
+    appState.logout();
+    expect(
+      appState.login('E0007', SeedDataGenerator.defaultAdminPassword).success,
+      true,
+    );
     final int internCountBefore = appState.interns.length;
     final int empCountBefore = appState.forest.totalCount;
     expect(
@@ -187,7 +231,7 @@ void main() {
 
     // 6. 验证重置后的新密码可登录
     appState.logout();
-    expect(appState.login('E0005', 'newpass888').success, true);
+    expect(appState.login('E0008', 'newpass888').success, true);
   });
 
   testWidgets('二级页面内退出登录后自动回到登录界面，且工具栏顺序为橡皮擦->一键整理->遍历演示', (

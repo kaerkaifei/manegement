@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:enterprise_hr_system/models/duty_scope.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/state/app_state.dart';
 import 'package:enterprise_hr_system/theme/app_constants.dart';
 import 'package:enterprise_hr_system/ui/pages/admin_password_page.dart';
 import 'package:enterprise_hr_system/ui/pages/audit_log_page.dart';
 import 'package:enterprise_hr_system/ui/pages/intern_management_page.dart';
+import 'package:enterprise_hr_system/ui/pages/job_level_page.dart';
 import 'package:enterprise_hr_system/ui/pages/leave_page.dart';
 import 'package:enterprise_hr_system/ui/pages/my_profile_page.dart';
 import 'package:enterprise_hr_system/ui/pages/performance_page.dart';
@@ -60,7 +62,13 @@ class MorePage extends StatelessWidget {
         icon: Icons.payments_outlined,
         page: const SalaryPage(),
       ),
-      if (isAdmin)
+      (
+        title: '层级公示',
+        subtitle: 'P / M 双序列层级一览与对应薪酬标准说明',
+        icon: Icons.layers_outlined,
+        page: const JobLevelPage(),
+      ),
+      if (appState.canHandleDuty(DutyScope.hr))
         (
           title: '实习生管理',
           subtitle: '独立临时档案管理、新建实习生与一键转正',

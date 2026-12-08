@@ -529,11 +529,38 @@ class OrgTreePainter extends CustomPainter {
       canvas,
       text: emp.position,
       origin: Offset(rect.left + 54, rect.top + 33),
-      maxWidth: rect.width - 68,
+      maxWidth: rect.width - 104,
       style: _nodeTextStyle(
         color: subColor,
         fontSize: 11.5,
         fontWeight: FontWeight.w400,
+      ),
+    );
+
+    // 职位层级徽标（M5 / P6 等）：画在职位行右侧，宽度不随职位名变化。
+    final Rect levelRect = Rect.fromLTWH(
+      rect.right - 45,
+      rect.top + 31,
+      27,
+      17,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(levelRect, const Radius.circular(5)),
+      Paint()
+        ..color = isPenForbidden
+            ? colorScheme.errorContainer
+            : colorScheme.tertiaryContainer,
+    );
+    _paintCenteredText(
+      canvas,
+      text: emp.jobLevel,
+      center: levelRect.center,
+      style: _nodeTextStyle(
+        color: isPenForbidden
+            ? colorScheme.onErrorContainer
+            : colorScheme.onTertiaryContainer,
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
       ),
     );
     _paintLeftText(

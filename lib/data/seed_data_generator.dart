@@ -1,12 +1,12 @@
 import 'package:enterprise_hr_system/models/employee.dart';
 import 'package:enterprise_hr_system/utils/password_hasher.dart';
 
-/// 独立种子数据生成器：首次启动无数据文件时生成 128 名员工构成的多叉树森林。
+/// 独立种子数据生成器：首次启动无数据文件时生成 131 名员工构成的组织树。
 ///
 /// 满足题目硬性要求：
-/// 1. 总人数大于 100 人（固定生成 128 人）；
-/// 2. 森林包含 4 棵独立组织树（多事业部 / 独立架构并行展示）；
-/// 3. 包含 3 名超级管理员与 125 名普通用户，含在职与离职人员；
+/// 1. 总人数大于 100 人（固定生成 131 人）；
+/// 2. 默认以 CEO 为唯一根节点，三大事业部挂在 CEO 之下（仍支持随意拖动改动）；
+/// 3. 超级管理员仅 4 名：CEO + 系统归口 + 假期归口 + 人事归口，其余为普通用户；
 /// 4. 全部姓名、联系方式与地址均为程序合成演示数据，不含任何真实个人隐私。
 class SeedDataGenerator {
   /// 默认超级管理员初始密码（统一默认 123456，落盘时同步存入 SHA-256 摘要）。
@@ -54,6 +54,54 @@ class SeedDataGenerator {
     final List<Employee> list = <Employee>[];
     int seq = 0;
 
+    /// 按职位名称推导职位层级（层级仅作薪酬与绩效划分依据，不改变汇报关系）。
+    ///
+    /// @param position 职位名称。
+    /// @returns 对应的层级编码（P4-P9 / M1-M5）。
+    String levelForPosition(String position) {
+      final String p = position.trim();
+      final String upper = p.toUpperCase();
+      if (p.contains('首席执行官') ||
+          upper.contains('CEO') ||
+          p.contains('董事长')) {
+        return 'M5';
+      }
+      if (p.contains('副总裁') ||
+          upper.contains('CTO') ||
+          upper.contains('COO') ||
+          upper.contains('VP')) {
+        return 'M4';
+      }
+      if (p.contains('总裁')) {
+        return 'M5';
+      }
+      if (p.contains('总监')) {
+        return 'M3';
+      }
+      if (p.contains('经理')) {
+        return 'M2';
+      }
+      if (p.contains('主管') || p.contains('组长')) {
+        return 'M1';
+      }
+      if (p.contains('科学家')) {
+        return 'P9';
+      }
+      if (p.contains('首席')) {
+        return 'P8';
+      }
+      if (p.contains('资深') || p.contains('专家')) {
+        return 'P7';
+      }
+      if (p.contains('高级')) {
+        return 'P6';
+      }
+      if (p.contains('助理') || p.contains('实习')) {
+        return 'P4';
+      }
+      return 'P5';
+    }
+
     /// 内部工厂函数：按递增序号创建单名员工并追加到结果集。
     ///
     /// @param name 员工姓名。
@@ -80,6 +128,7 @@ class SeedDataGenerator {
       required int hireDay,
       bool resigned = false,
       String? remark,
+      String? jobLevel,
     }) {
       seq += 1;
       final String code = seq.toString().padLeft(4, '0');
@@ -112,6 +161,7 @@ class SeedDataGenerator {
         passwordHash: role == EmployeeRole.admin ? adminHash : userHash,
         remark: remark,
         updatedAt: now,
+        jobLevel: jobLevel ?? levelForPosition(position),
       );
       list.add(employee);
       return employee;
@@ -147,11 +197,10 @@ class SeedDataGenerator {
       position: '人事总监',
       managerId: rootHq.id,
       siblingOrder: 0,
-      role: EmployeeRole.admin,
       hireYear: 2018,
       hireMonth: 6,
       hireDay: 12,
-      remark: '超级管理员账号（工号 E0002，密码 123456）',
+      remark: '人事条线负责人（普通用户权限，人事审批由人事事务管理员归口）',
     );
     final Employee itDirector = addEmployee(
       name: '周明轩',
@@ -159,11 +208,10 @@ class SeedDataGenerator {
       position: 'IT 总监',
       managerId: rootHq.id,
       siblingOrder: 1,
-      role: EmployeeRole.admin,
       hireYear: 2019,
       hireMonth: 1,
       hireDay: 8,
-      remark: '超级管理员账号（工号 E0003，密码 123456）',
+      remark: '信息技术条线负责人（普通用户权限，系统类申请由系统与权限管理员归口）',
     );
     final Employee finDirector = addEmployee(
       name: '徐语桐',
@@ -177,39 +225,78 @@ class SeedDataGenerator {
       remark: '示例普通用户账号（工号 E0004，密码 123456）',
     );
 
-    // ==================== 第 2 棵树：产品研发事业部 ====================
+    // ==================== 三个业务归口负责人（超级管理员） ====================
+    // 权限按「职责归口」授予，与职位层级解耦：归口人负责接收对应类别的申请邮件。
+    addEmployee(
+      name: '沈亦舟',
+      department: '信息技术部',
+      position: '系统与权限管理员',
+      managerId: itDirector.id,
+      siblingOrder: 6,
+      role: EmployeeRole.admin,
+      hireYear: 2020,
+      hireMonth: 5,
+      hireDay: 20,
+      remark: '超级管理员账号（工号 E0005，密码 123456）：接收密码修改申请',
+    );
+    addEmployee(
+      name: '宋清和',
+      department: '人力资源部',
+      position: '假期与考勤管理员',
+      managerId: hrDirector.id,
+      siblingOrder: 6,
+      role: EmployeeRole.admin,
+      hireYear: 2020,
+      hireMonth: 9,
+      hireDay: 7,
+      remark: '超级管理员账号（工号 E0006，密码 123456）：接收请假申请',
+    );
+    addEmployee(
+      name: '唐亦宁',
+      department: '人力资源部',
+      position: '人事事务管理员',
+      managerId: hrDirector.id,
+      siblingOrder: 7,
+      role: EmployeeRole.admin,
+      hireYear: 2021,
+      hireMonth: 2,
+      hireDay: 22,
+      remark: '超级管理员账号（工号 E0007，密码 123456）：接收人事审批并管理实习生',
+    );
+
+    // ==================== 产品研发事业部（挂在 CEO 下） ====================
     final Employee rootRd = addEmployee(
       name: '孙嘉豪',
       department: '产品研发中心',
       position: '研发副总裁（CTO）',
-      managerId: null,
-      siblingOrder: 1,
+      managerId: rootHq.id,
+      siblingOrder: 3,
       hireYear: 2018,
       hireMonth: 4,
       hireDay: 10,
       remark: '负责全线基础架构与客户端研发',
     );
 
-    // ==================== 第 3 棵树：市场与商业化事业部 ====================
+    // ==================== 市场与商业化事业部（挂在 CEO 下） ====================
     final Employee rootBiz = addEmployee(
       name: '马清晏',
       department: '市场商业化中心',
       position: '商业化副总裁',
-      managerId: null,
-      siblingOrder: 2,
+      managerId: rootHq.id,
+      siblingOrder: 4,
       hireYear: 2018,
       hireMonth: 9,
       hireDay: 3,
       remark: '负责品牌增长、大客户与渠道拓展',
     );
 
-    // ==================== 第 4 棵树：运营与客户成功中心 ====================
+    // ==================== 运营与客户成功中心（挂在 CEO 下） ====================
     final Employee rootOps = addEmployee(
       name: '朱若琳',
       department: '运营与交付中心',
       position: '运营副总裁（COO）',
-      managerId: null,
-      siblingOrder: 3,
+      managerId: rootHq.id,
+      siblingOrder: 5,
       hireYear: 2019,
       hireMonth: 2,
       hireDay: 18,

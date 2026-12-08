@@ -151,6 +151,10 @@ class MyProfilePage extends StatelessWidget {
                 const SizedBox(height: 12),
                 _InfoLine(label: '性别', value: self.gender),
                 _InfoLine(
+                  label: '职位层级',
+                  value: JobLevelSpec.labelOf(self.jobLevel),
+                ),
+                _InfoLine(
                   label: '入职日期',
                   value: Employee.formatDateOnly(self.hireDate),
                 ),

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/data/remote_sync_data_source.dart';
 import 'package:enterprise_hr_system/models/attendance_rules.dart';
@@ -929,12 +930,96 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                '版本 1.0.0（全功能完整交付）\n'
+                '版本 1.3.0（Windows / Android 双端交付）\n'
                 '基于 Flutter + Dart 多叉树森林结构、UTF-8 原子文本存储与服务端双向同步构建。',
                 style: textTheme.bodyMedium?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: StyleString.cardListGap),
+        AppPressCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '项目信息',
+                style: textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+              _AboutInfoRow(label: '项目名称', value: '企业人事管理系统'),
+              _AboutInfoRow(label: '技术栈', value: 'Flutter · Dart · 多叉树森林'),
+              const SizedBox(height: 10),
+              Text(
+                'GitHub 仓库',
+                style: textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+              InkWell(
+                borderRadius: StyleString.mdRadius,
+                onTap: () async {
+                  await Clipboard.setData(
+                    const ClipboardData(
+                      text: 'https://github.com/kaerkaifei/manegement',
+                    ),
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(context, 'GitHub 仓库地址已复制到剪贴板');
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.link_rounded,
+                        size: 18,
+                        color: colors.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'github.com/kaerkaifei/manegement',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: colors.primary,
+                            decoration: TextDecoration.underline,
+                            decorationColor: colors.primary,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.copy_rounded,
+                        size: 16,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: StyleString.cardListGap),
+        AppPressCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '开发团队',
+                style: textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+              _AboutInfoRow(label: '组长', value: 'B24040527 薛谦益'),
+              _AboutInfoRow(label: '组员', value: 'B24040525 谢才智'),
+              _AboutInfoRow(label: '组员', value: 'B24040524 崔季昊'),
             ],
           ),
         ),
@@ -1024,6 +1109,43 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// 关于页信息行：左侧固定宽度标签，右侧取值。
+class _AboutInfoRow extends StatelessWidget {
+  const _AboutInfoRow({required this.label, required this.value});
+
+  /// 左侧标签文字。
+  final String label;
+
+  /// 右侧取值文字。
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 72,
+            child: Text(
+              label,
+              style: textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(value, style: textTheme.bodyMedium),
+          ),
+        ],
       ),
     );
   }

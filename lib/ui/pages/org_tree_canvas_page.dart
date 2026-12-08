@@ -339,6 +339,28 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     showAppSnackBar(context, '已展开全部节点');
   }
 
+  /// 收起全部组织节点，仅保留各棵树的根节点可见。
+  ///
+  /// @returns 无返回值。
+  void _collapseAllNodes() {
+    final OrganizationForest forest = context.read<AppState>().forest;
+    setState(() {
+      _collapsedIds
+        ..clear()
+        ..addAll(
+          forest.allEmployees
+              .where(
+                (Employee e) => forest.getDirectSubordinates(e.id).isNotEmpty,
+              )
+              .map((Employee e) => e.id),
+        );
+      _layoutVersion += 1;
+    });
+    _syncLayout(forest, animate: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fitToScreen());
+    showAppSnackBar(context, '已收起全部节点');
+  }
+
   /// 一键整理画布：清除所有手动自由位置，按当前排布方向平滑重排并适应窗口。
   ///
   /// @returns 无返回值。
@@ -1214,6 +1236,12 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                     icon: Icons.unfold_more_rounded,
                     tooltip: '一键展开所有层级节点',
                     onPressed: _expandAllNodes,
+                  ),
+                  AppToolPill(
+                    label: '收起全部节点',
+                    icon: Icons.unfold_less_rounded,
+                    tooltip: '一键收起所有层级节点，仅保留根节点',
+                    onPressed: _collapseAllNodes,
                   ),
                   AppToolPill(
                     label: _layoutDirection.label,

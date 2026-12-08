@@ -57,6 +57,10 @@ app.*.map.json
 local.properties
 hrsystem/
 
+# Android Gradle 构建输出
+android/build/
+android/.gradle/
+
 # Mock server runtime & dart tool
 server/.dart_tool/
 server/data_snapshot.json

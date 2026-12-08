@@ -256,7 +256,8 @@ class _PeopleQueryPageState extends State<PeopleQueryPage>
                                       ),
                                     ),
                                     Text(
-                                      '${emp.department} · 入职 ${Employee.formatDateOnly(emp.hireDate)} · '
+                                      '${emp.department} · 层级 ${emp.jobLevel} · '
+                                      '入职 ${Employee.formatDateOnly(emp.hireDate)} · '
                                       '${emp.married ? "已婚" : "未婚"} · ${emp.resigned ? "已离职" : "在职"}',
                                       style: textTheme.bodySmall?.copyWith(
                                         color: colors.onSurfaceVariant,
@@ -452,7 +453,7 @@ class _PeopleQueryPageState extends State<PeopleQueryPage>
                           ),
                     ),
                     Text(
-                      '${emp.department} · ${emp.resigned ? "已离职" : "在职"}',
+                      '${emp.department} · 层级 ${emp.jobLevel} · ${emp.resigned ? "已离职" : "在职"}',
                       style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                             color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                           ),
