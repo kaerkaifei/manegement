@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:enterprise_hr_system/models/employee.dart';
@@ -281,39 +283,43 @@ class _PeopleQueryPageState extends State<PeopleQueryPage>
                               color: colors.primary,
                             ),
                           ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              const Text('直属上司：'),
-                              if (manager == null)
-                                const Text('无（根节点）')
-                              else
-                                ActionChip(
-                                  label: Text(
-                                    '${manager.name}（${manager.position}）',
-                                  ),
-                                  onPressed: () =>
-                                      EmployeeResumePage.open(ctx, manager.id),
-                                ),
-                              const SizedBox(width: 8),
-                              Text('直接下属（${subs.length}）：'),
-                              if (subs.isEmpty)
-                                const Text('无')
-                              else
-                                ...subs.take(6).map(
-                                  (Employee s) => ActionChip(
-                                    label: Text('${s.name}（${s.position}）'),
+                          // 安卓端屏幕窄、卡片信息过密，隐藏直属上司与直接下属区块；
+                          // 桌面端保持完整上下级展示。
+                          if (!Platform.isAndroid) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                const Text('直属上司：'),
+                                if (manager == null)
+                                  const Text('无（根节点）')
+                                else
+                                  ActionChip(
+                                    label: Text(
+                                      '${manager.name}（${manager.position}）',
+                                    ),
                                     onPressed: () =>
-                                        EmployeeResumePage.open(ctx, s.id),
+                                        EmployeeResumePage.open(ctx, manager.id),
                                   ),
-                                ),
-                              if (subs.length > 6)
-                                Text('等共 ${subs.length} 人'),
-                            ],
-                          ),
+                                const SizedBox(width: 8),
+                                Text('直接下属（${subs.length}）：'),
+                                if (subs.isEmpty)
+                                  const Text('无')
+                                else
+                                  ...subs.take(6).map(
+                                    (Employee s) => ActionChip(
+                                      label: Text('${s.name}（${s.position}）'),
+                                      onPressed: () =>
+                                          EmployeeResumePage.open(ctx, s.id),
+                                    ),
+                                  ),
+                                if (subs.length > 6)
+                                  Text('等共 ${subs.length} 人'),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     );
