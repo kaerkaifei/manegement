@@ -145,6 +145,27 @@ class OrganizationForest {
     return childrenOf[employeeId] ?? const <Employee>[];
   }
 
+  /// 收集指定员工及其全部后代节点的 id 集合（含自身）。
+  ///
+  /// @param employeeId 子树根节点 id。
+  /// @returns 子树内全部节点 id 集合；节点不存在时返回空集合。
+  Set<String> collectSubtreeIds(String employeeId) {
+    if (!byId.containsKey(employeeId)) {
+      return <String>{};
+    }
+    final Set<String> ids = <String>{employeeId};
+    final List<String> stack = <String>[employeeId];
+    while (stack.isNotEmpty) {
+      final String current = stack.removeLast();
+      for (final Employee child in getDirectSubordinates(current)) {
+        if (ids.add(child.id)) {
+          stack.add(child.id);
+        }
+      }
+    }
+    return ids;
+  }
+
   /// 统计指定员工子树下的全部后代人数（不含本人）。
   ///
   /// @param employeeId 目标员工 id。
@@ -255,26 +276,81 @@ class OrganizationForest {
     return ForestValidationResult(isValid: errors.isEmpty, errors: errors);
   }
 
+  /// 以指定节点为根，输出其子树的先序遍历分段（根 → 各子树依次先序）。
+  ///
+  /// @param root 子树根节点。
+  /// @returns 该子树对应的 [TreeTraversalSection]。
+  TreeTraversalSection preorderSection(Employee root) {
+    final List<Employee> output = <Employee>[];
+    final Set<String> visited = <String>{};
+    void dfs(Employee node) {
+      if (!visited.add(node.id)) {
+        return;
+      }
+      output.add(node);
+      for (final Employee child in getDirectSubordinates(node.id)) {
+        dfs(child);
+      }
+    }
+
+    dfs(root);
+    return TreeTraversalSection(root: root, sequence: output);
+  }
+
+  /// 以指定节点为根，输出其子树的中序遍历分段。
+  ///
+  /// 多叉树中序约定（题目明确要求标注）：先遍历第 1 棵子树 → 访问根节点 → 再依次遍历其余子树。
+  ///
+  /// @param root 子树根节点。
+  /// @returns 该子树对应的 [TreeTraversalSection]。
+  TreeTraversalSection inorderSection(Employee root) {
+    final List<Employee> output = <Employee>[];
+    final Set<String> visited = <String>{};
+    void dfs(Employee node) {
+      if (!visited.add(node.id)) {
+        return;
+      }
+      final List<Employee> children = getDirectSubordinates(node.id);
+      // 严格遵循多叉树中序约定：存在子树时先访问第 1 棵子树，再访问根，最后访问其余子树。
+      if (children.isNotEmpty) {
+        dfs(children.first);
+      }
+      output.add(node);
+      for (int i = 1; i < children.length; i++) {
+        dfs(children[i]);
+      }
+    }
+
+    dfs(root);
+    return TreeTraversalSection(root: root, sequence: output);
+  }
+
+  /// 以指定节点为根，输出其子树的后序遍历分段（各子树依次后序 → 根）。
+  ///
+  /// @param root 子树根节点。
+  /// @returns 该子树对应的 [TreeTraversalSection]。
+  TreeTraversalSection postorderSection(Employee root) {
+    final List<Employee> output = <Employee>[];
+    final Set<String> visited = <String>{};
+    void dfs(Employee node) {
+      if (!visited.add(node.id)) {
+        return;
+      }
+      for (final Employee child in getDirectSubordinates(node.id)) {
+        dfs(child);
+      }
+      output.add(node);
+    }
+
+    dfs(root);
+    return TreeTraversalSection(root: root, sequence: output);
+  }
+
   /// 按树分段输出整片森林的先序遍历序列（根 → 各子树依次先序）。
   ///
   /// @returns 每棵树对应一个 [TreeTraversalSection] 的有序列表。
   List<TreeTraversalSection> preorderForest() {
-    return roots.map((Employee root) {
-      final List<Employee> output = <Employee>[];
-      final Set<String> visited = <String>{};
-      void dfs(Employee node) {
-        if (!visited.add(node.id)) {
-          return;
-        }
-        output.add(node);
-        for (final Employee child in getDirectSubordinates(node.id)) {
-          dfs(child);
-        }
-      }
-
-      dfs(root);
-      return TreeTraversalSection(root: root, sequence: output);
-    }).toList(growable: false);
+    return roots.map(preorderSection).toList(growable: false);
   }
 
   /// 按树分段输出整片森林的中序遍历序列。
@@ -283,49 +359,14 @@ class OrganizationForest {
   ///
   /// @returns 每棵树对应一个 [TreeTraversalSection] 的有序列表。
   List<TreeTraversalSection> inorderForest() {
-    return roots.map((Employee root) {
-      final List<Employee> output = <Employee>[];
-      final Set<String> visited = <String>{};
-      void dfs(Employee node) {
-        if (!visited.add(node.id)) {
-          return;
-        }
-        final List<Employee> children = getDirectSubordinates(node.id);
-        // 严格遵循多叉树中序约定：存在子树时先访问第 1 棵子树，再访问根，最后访问其余子树。
-        if (children.isNotEmpty) {
-          dfs(children.first);
-        }
-        output.add(node);
-        for (int i = 1; i < children.length; i++) {
-          dfs(children[i]);
-        }
-      }
-
-      dfs(root);
-      return TreeTraversalSection(root: root, sequence: output);
-    }).toList(growable: false);
+    return roots.map(inorderSection).toList(growable: false);
   }
 
   /// 按树分段输出整片森林的后序遍历序列（各子树依次后序 → 根）。
   ///
   /// @returns 每棵树对应一个 [TreeTraversalSection] 的有序列表。
   List<TreeTraversalSection> postorderForest() {
-    return roots.map((Employee root) {
-      final List<Employee> output = <Employee>[];
-      final Set<String> visited = <String>{};
-      void dfs(Employee node) {
-        if (!visited.add(node.id)) {
-          return;
-        }
-        for (final Employee child in getDirectSubordinates(node.id)) {
-          dfs(child);
-        }
-        output.add(node);
-      }
-
-      dfs(root);
-      return TreeTraversalSection(root: root, sequence: output);
-    }).toList(growable: false);
+    return roots.map(postorderSection).toList(growable: false);
   }
 
   /// 按入职日期对全公司所有人进行排序（使用 [DateTime] 真比较，同日按姓名和工号稳定排序）。

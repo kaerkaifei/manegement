@@ -16,6 +16,7 @@ import 'package:enterprise_hr_system/ui/widgets/app_card.dart';
 import 'package:enterprise_hr_system/ui/widgets/app_menu.dart';
 import 'package:enterprise_hr_system/ui/widgets/app_tool_button.dart';
 import 'package:enterprise_hr_system/ui/widgets/employee_editor_dialog.dart';
+import 'package:enterprise_hr_system/ui/widgets/employee_search_picker.dart';
 import 'package:enterprise_hr_system/ui/widgets/org_tree_painter.dart';
 
 /// 遍历方式枚举（对应题目第 5 条：先序 / 中序 / 后序）。
@@ -39,6 +40,23 @@ enum TraversalOrderMode {
       };
 }
 
+/// 遍历演示的镜头模式（两种演示方式任选）。
+enum TraversalStageMode {
+  /// 全览高亮：展开所选根节点的整棵子树并缩放使全部节点落入窗口，遍历时只高亮节点、不移动画布。
+  overview,
+
+  /// 镜头跟随：沿用原有方式，逐节点将镜头居中到当前高亮节点。
+  followCamera;
+
+  /// 获取简体中文名称。
+  ///
+  /// @returns 模式名称。
+  String get label => switch (this) {
+        TraversalStageMode.overview => '全览高亮',
+        TraversalStageMode.followCamera => '镜头跟随',
+      };
+}
+
 /// 组织森林交互式画布主操作台（从左到右排布 + 自由拖动节点 + 画笔连线 + 橡皮擦断线 + 一键整理 + 滑动缩放）。
 class OrgTreeCanvasPage extends StatefulWidget {
   /// 构造组织树画布页面。
@@ -56,7 +74,13 @@ class OrgTreeCanvasPage extends StatefulWidget {
 /// [OrgTreeCanvasPage] 内部状态类，管理视角矩阵、手动节点坐标、画笔/橡皮擦工具与遍历播放器。
 class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     with SingleTickerProviderStateMixin {
-  /// 当前画布缩放倍率（0.20 ~ 2.00）。
+  /// 画布最小缩放倍率（全览遍历演示时允许缩小到足以容纳整棵子树）。
+  static const double _minCanvasScale = 0.04;
+
+  /// 画布最大缩放倍率。
+  static const double _maxCanvasScale = 2.0;
+
+  /// 当前画布缩放倍率（[_minCanvasScale] ~ [_maxCanvasScale]）。
   double _currentScale = 1.0;
 
   /// 当前画布视口平移偏移量（场景原点在视口中的像素坐标）。
@@ -138,6 +162,12 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
 
   /// 遍历演示播放器状态。
   TraversalOrderMode _traversalMode = TraversalOrderMode.preorder;
+
+  /// 遍历演示镜头模式（全览高亮 / 镜头跟随）。
+  TraversalStageMode _traversalViewMode = TraversalStageMode.overview;
+
+  /// 遍历演示所选的根节点 id（为 null 时回退到画布当前选中节点或首棵树根）。
+  String? _traversalRootId;
   List<Employee> _traversalFlatSequence = <Employee>[];
   int _traversalStepIndex = -1;
   bool _traversalPlaying = false;
@@ -232,10 +262,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
 
   /// 以视口中心为锚点平滑设置缩放倍率（供按钮与滑块调用）。
   ///
-  /// @param targetScale 目标缩放比（0.20 ~ 2.00）。
+  /// @param targetScale 目标缩放比（[_minCanvasScale] ~ [_maxCanvasScale]）。
   /// @returns 无返回值。
   void _setZoomScale(double targetScale) {
-    final double clamped = targetScale.clamp(0.20, 2.00);
+    final double clamped = targetScale.clamp(_minCanvasScale, _maxCanvasScale);
     if ((clamped - _currentScale).abs() < 0.0005) {
       return;
     }
@@ -302,10 +332,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
 
   /// 以指定视口坐标为锚点设置缩放倍率（供鼠标滚轮与双指捏合调用）。
   ///
-  /// @param targetScale 目标缩放比（0.20 ~ 2.00）。
+  /// @param targetScale 目标缩放比（[_minCanvasScale] ~ [_maxCanvasScale]）。
   /// @param anchor 视口坐标锚点。
   void _zoomAtAnchor(double targetScale, Offset anchor) {
-    final double clamped = targetScale.clamp(0.20, 2.00);
+    final double clamped = targetScale.clamp(_minCanvasScale, _maxCanvasScale);
     if ((clamped - _currentScale).abs() < 0.0005) {
       return;
     }
@@ -480,6 +510,13 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     }
 
     final TreeNodeLayout? hit = _hitTestNode(canvasPt);
+    // 遍历演示面板打开时，点选画布节点即切换遍历根节点并重置演示进度。
+    if (_showTraversalDrawer &&
+        hit != null &&
+        hit.employee.id != _resolveTraversalRoot(appState.forest)?.id) {
+      _applyTraversalRoot(hit.employee);
+      return;
+    }
     setState(() {
       _selectedNodeId = hit?.employee.id;
     });
@@ -589,8 +626,8 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
         _isErasingDrag = false;
       }
       final double targetScale = (_pinchBaseScale * details.scale).clamp(
-        0.20,
-        2.00,
+        _minCanvasScale,
+        _maxCanvasScale,
       );
       final Offset anchor = details.localFocalPoint;
       final Offset sceneAnchor = (anchor - _currentOffset) / _currentScale;
@@ -925,18 +962,189 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     });
   }
 
-  /// 按当前遍历模式计算各棵树的遍历分段序列。
+  /// 解析本次遍历演示的根节点：优先面板选定的根，其次画布当前选中节点，最后回退首棵树根。
   ///
   /// @param forest 当前组织森林。
-  /// @returns 分段结果列表。
+  /// @returns 遍历根节点；森林为空时返回 null。
+  Employee? _resolveTraversalRoot(OrganizationForest forest) {
+    final String? rootId = _traversalRootId;
+    if (rootId != null) {
+      final Employee? chosen = forest.byId[rootId];
+      if (chosen != null) {
+        return chosen;
+      }
+    }
+    final String? selectedId = _selectedNodeId;
+    if (selectedId != null) {
+      final Employee? selected = forest.byId[selectedId];
+      if (selected != null) {
+        return selected;
+      }
+    }
+    return forest.roots.isEmpty ? null : forest.roots.first;
+  }
+
+  /// 按当前遍历方式计算所选根节点子树的遍历分段序列。
+  ///
+  /// @param forest 当前组织森林。
+  /// @param root 遍历根节点（子树根）。
+  /// @returns 仅包含该子树单段结果的列表。
   List<TreeTraversalSection> _computeTraversalSections(
     OrganizationForest forest,
+    Employee root,
   ) {
     return switch (_traversalMode) {
-      TraversalOrderMode.preorder => forest.preorderForest(),
-      TraversalOrderMode.inorder => forest.inorderForest(),
-      TraversalOrderMode.postorder => forest.postorderForest(),
+      TraversalOrderMode.preorder => <TreeTraversalSection>[
+          forest.preorderSection(root),
+        ],
+      TraversalOrderMode.inorder => <TreeTraversalSection>[
+          forest.inorderSection(root),
+        ],
+      TraversalOrderMode.postorder => <TreeTraversalSection>[
+          forest.postorderSection(root),
+        ],
     };
+  }
+
+  /// 准备遍历演示的画布舞台：全览模式展开所选子树并缩放适配窗口，镜头跟随模式沿用原逻辑。
+  ///
+  /// @param forest 当前组织森林。
+  /// @param root 遍历根节点。
+  /// @returns 无返回值。
+  void _applyTraversalStage(OrganizationForest forest, Employee root) {
+    if (_traversalViewMode == TraversalStageMode.overview) {
+      // 仅展开「根节点链路 + 所选子树」，其余分支收起，使画面聚焦本次遍历对象。
+      final Set<String> subtreeIds = forest.collectSubtreeIds(root.id);
+      final Set<String> pathIds = forest
+          .getPathFromRoot(root.id)
+          .map((Employee e) => e.id)
+          .toSet();
+      _collapsedIds
+        ..clear()
+        ..addAll(
+          forest.allEmployees
+              .where(
+                (Employee e) =>
+                    forest.getDirectSubordinates(e.id).isNotEmpty &&
+                    !subtreeIds.contains(e.id) &&
+                    !pathIds.contains(e.id),
+              )
+              .map((Employee e) => e.id),
+        );
+      _layoutVersion += 1;
+      _syncLayout(forest, animate: false);
+      _fitCameraToSubtree(subtreeIds);
+      return;
+    }
+    if (_collapsedIds.isNotEmpty) {
+      _collapsedIds.clear();
+      _layoutVersion += 1;
+    }
+    _syncLayout(forest, animate: false);
+  }
+
+  /// 缩放并平移镜头使所选子树的全部节点落入窗口（四周保留 24px 边距并居中）。
+  ///
+  /// @param subtreeIds 子树节点 id 集合。
+  /// @returns 无返回值。
+  void _fitCameraToSubtree(Set<String> subtreeIds) {
+    Rect? bounds;
+    for (final TreeNodeLayout node in _targetLayout.nodes) {
+      if (!subtreeIds.contains(node.employee.id)) {
+        continue;
+      }
+      bounds = bounds == null ? node.rect : bounds.expandToInclude(node.rect);
+    }
+    if (bounds == null ||
+        bounds.width <= 0 ||
+        bounds.height <= 0 ||
+        _viewportSize.width <= 0 ||
+        _viewportSize.height <= 0) {
+      return;
+    }
+    const double padding = 24.0;
+    final double availW = math.max(1.0, _viewportSize.width - padding * 2);
+    final double availH = math.max(1.0, _viewportSize.height - padding * 2);
+    final double scale = math.min(
+      1.0,
+      math.min(availW / bounds.width, availH / bounds.height),
+    ).clamp(_minCanvasScale, _maxCanvasScale);
+    final Offset center = bounds.center;
+    setState(() {
+      _currentScale = scale;
+      _currentOffset = Offset(
+        _viewportSize.width / 2 - center.dx * scale,
+        _viewportSize.height / 2 - center.dy * scale,
+      );
+    });
+  }
+
+  /// 应用新的遍历根节点并重置演示进度。
+  ///
+  /// @param root 新的遍历根节点。
+  /// @returns 无返回值。
+  void _applyTraversalRoot(Employee root) {
+    _traversalTimer?.cancel();
+    setState(() {
+      _showTraversalDrawer = true;
+      _traversalRootId = root.id;
+      _selectedNodeId = root.id;
+      _traversalPlaying = false;
+      _traversalStepIndex = -1;
+      _traversalFlatSequence = const <Employee>[];
+    });
+  }
+
+  /// 切换遍历演示的镜头模式并重置演示进度。
+  ///
+  /// @param mode 目标镜头模式。
+  /// @returns 无返回值。
+  void _setTraversalViewMode(TraversalStageMode mode) {
+    if (_traversalViewMode == mode) {
+      return;
+    }
+    _traversalTimer?.cancel();
+    setState(() {
+      _traversalViewMode = mode;
+      _traversalPlaying = false;
+      _traversalStepIndex = -1;
+      _traversalFlatSequence = const <Employee>[];
+    });
+  }
+
+  /// 打开搜索弹窗选择遍历根节点（支持工号 / 姓名 / 部门即时筛选）。
+  ///
+  /// @param forest 当前组织森林。
+  /// @returns 无返回值。
+  Future<void> _openTraversalRootPicker(OrganizationForest forest) async {
+    final Employee? picked = await showDialog<Employee>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('选择遍历根节点'),
+        content: SizedBox(
+          width: 360,
+          child: SingleChildScrollView(
+            child: EmployeeSearchPicker(
+              employees: forest.allEmployees,
+              selectedId: _resolveTraversalRoot(forest)?.id,
+              label: '搜索工号 / 姓名 / 部门',
+              onSelected: (String id) =>
+                  Navigator.of(dialogContext).pop(forest.byId[id]),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) {
+      return;
+    }
+    _applyTraversalRoot(picked);
   }
 
   /// 启动或恢复遍历逐节点点亮动画。
@@ -944,32 +1152,46 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   /// @returns 无返回值。
   void _startTraversalAnimation() {
     final OrganizationForest forest = context.read<AppState>().forest;
-    final List<TreeTraversalSection> sections = _computeTraversalSections(
-      forest,
-    );
+    final Employee? root = _resolveTraversalRoot(forest);
+    if (root == null) {
+      return;
+    }
     final List<Employee> flat = <Employee>[
-      for (final TreeTraversalSection sec in sections) ...sec.sequence,
+      for (final TreeTraversalSection sec in _computeTraversalSections(
+        forest,
+        root,
+      ))
+        ...sec.sequence,
     ];
     if (flat.isEmpty) {
       return;
     }
     _traversalTimer?.cancel();
+    final bool resetToStart =
+        _traversalStepIndex < 0 || _traversalStepIndex >= flat.length - 1;
     setState(() {
       _showTraversalDrawer = true;
-      _collapsedIds.clear();
-      _layoutVersion += 1;
+      _traversalRootId = root.id;
       _traversalFlatSequence = flat;
-      if (_traversalStepIndex < 0 || _traversalStepIndex >= flat.length - 1) {
+      if (resetToStart) {
         _traversalStepIndex = 0;
       }
       _traversalPlaying = true;
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_traversalStepIndex >= 0 &&
-          _traversalStepIndex < _traversalFlatSequence.length) {
+    // 仅在从头演示时重置舞台；暂停后继续播放不打断用户当前视角。
+    if (resetToStart) {
+      _applyTraversalStage(forest, root);
+    }
+    if (_traversalViewMode == TraversalStageMode.followCamera) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _traversalStepIndex < 0 ||
+            _traversalStepIndex >= _traversalFlatSequence.length) {
+          return;
+        }
         _focusCameraOnNode(_traversalFlatSequence[_traversalStepIndex].id);
-      }
-    });
+      });
+    }
 
     _traversalTimer = Timer.periodic(
       Duration(milliseconds: _traversalIntervalMs),
@@ -986,7 +1208,10 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
         setState(() {
           _traversalStepIndex += 1;
         });
-        _focusCameraOnNode(_traversalFlatSequence[_traversalStepIndex].id);
+        // 全览模式只切换高亮节点，镜头保持不动。
+        if (_traversalViewMode == TraversalStageMode.followCamera) {
+          _focusCameraOnNode(_traversalFlatSequence[_traversalStepIndex].id);
+        }
       },
     );
   }
@@ -997,24 +1222,42 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   void _stepTraversal() {
     _traversalTimer?.cancel();
     final OrganizationForest forest = context.read<AppState>().forest;
+    final Employee? root = _resolveTraversalRoot(forest);
+    if (root == null) {
+      return;
+    }
     final List<Employee> flat = <Employee>[
-      for (final TreeTraversalSection sec in _computeTraversalSections(forest))
+      for (final TreeTraversalSection sec in _computeTraversalSections(
+        forest,
+        root,
+      ))
         ...sec.sequence,
     ];
     if (flat.isEmpty) {
       return;
     }
+    final int nextIndex = (_traversalStepIndex + 1) % flat.length;
+    final bool freshRound = _traversalStepIndex < 0 || nextIndex == 0;
     setState(() {
       _showTraversalDrawer = true;
-      _collapsedIds.clear();
-      _layoutVersion += 1;
+      _traversalRootId = root.id;
       _traversalPlaying = false;
       _traversalFlatSequence = flat;
-      _traversalStepIndex = (_traversalStepIndex + 1) % flat.length;
+      _traversalStepIndex = nextIndex;
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _focusCameraOnNode(_traversalFlatSequence[_traversalStepIndex].id);
-    });
+    if (freshRound || _traversalViewMode == TraversalStageMode.followCamera) {
+      _applyTraversalStage(forest, root);
+    }
+    if (_traversalViewMode == TraversalStageMode.followCamera) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _traversalStepIndex < 0 ||
+            _traversalStepIndex >= _traversalFlatSequence.length) {
+          return;
+        }
+        _focusCameraOnNode(_traversalFlatSequence[_traversalStepIndex].id);
+      });
+    }
   }
 
   /// 构建从左到右交互式画布、顶部工具栏（含根节点选择下拉、画笔、橡皮擦、一键整理）与右下角缩放调节条。
@@ -1598,11 +1841,11 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
                                             key: const ValueKey<String>(
                                               'zoom_slider',
                                             ),
-                                            min: 0.20,
-                                            max: 2.00,
+                                            min: _minCanvasScale,
+                                            max: _maxCanvasScale,
                                             value: _currentScale.clamp(
-                                              0.20,
-                                              2.00,
+                                              _minCanvasScale,
+                                              _maxCanvasScale,
                                             ),
                                             onChanged: _setZoomScale,
                                           ),
@@ -1770,7 +2013,7 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
     );
   }
 
-  /// 构建右侧遍历序列面板。
+  /// 构建右侧子树遍历序列与演示面板（含根节点选择、两种演示模式）。
   ///
   /// @param context 当前构建上下文。
   /// @param forest 当前组织森林。
@@ -1781,16 +2024,21 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
   ) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme textTheme = Theme.of(context).textTheme;
-    final List<TreeTraversalSection> sections = _computeTraversalSections(
-      forest,
-    );
+    final Employee? root = _resolveTraversalRoot(forest);
+    final List<TreeTraversalSection> sections = root == null
+        ? const <TreeTraversalSection>[]
+        : _computeTraversalSections(forest, root);
+    final int subtreeSize =
+        root == null ? 0 : forest.countAllDescendants(root.id) + 1;
     final StringBuffer copyBuffer = StringBuffer();
     for (final TreeTraversalSection sec in sections) {
       copyBuffer.writeln(
         '【${sec.root.name}（${sec.root.department}，共 ${sec.sequence.length} 人）】',
       );
       copyBuffer.writeln(
-        sec.sequence.map((Employee e) => '${e.name}(${e.employeeNo})').join(' → '),
+        sec.sequence
+            .map((Employee e) => '${e.name}(${e.employeeNo})')
+            .join(' → '),
       );
       copyBuffer.writeln();
     }
@@ -1801,148 +2049,232 @@ class _OrgTreeCanvasPageState extends State<OrgTreeCanvasPage>
         color: colors.surfaceContainerLow,
         border: Border(left: BorderSide(color: colors.outlineVariant)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: ListView(
+        padding: const EdgeInsets.all(12),
         children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '森林遍历序列与动画',
-                  style: textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '多叉树中序约定：先遍历第 1 棵子树 → 访问根节点 → 再依次遍历其余子树。',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: TraversalOrderMode.values
-                      .map(
-                        (TraversalOrderMode m) => AppToolPill(
-                          label: m.label,
-                          selected: _traversalMode == m,
-                          onPressed: () {
-                            _traversalTimer?.cancel();
-                            setState(() {
-                              _traversalMode = m;
-                              _traversalPlaying = false;
-                              _traversalStepIndex = -1;
-                              _traversalFlatSequence = const <Employee>[];
-                            });
-                          },
-                        ),
-                      )
-                      .toList(growable: false),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    AppToolPill(
-                      label: _traversalPlaying ? '暂停' : '播放动画',
-                      icon: _traversalPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      selected: _traversalPlaying,
-                      onPressed: () {
-                        if (_traversalPlaying) {
-                          _traversalTimer?.cancel();
-                          setState(() => _traversalPlaying = false);
-                        } else {
-                          _startTraversalAnimation();
-                        }
-                      },
-                    ),
-                    AppToolPill(
-                      label: '单步',
-                      icon: Icons.skip_next_rounded,
-                      onPressed: _stepTraversal,
-                    ),
-                    AppToolPill(
-                      label: '复制序列',
-                      icon: Icons.copy_rounded,
-                      onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(text: copyBuffer.toString()),
-                        );
-                        if (context.mounted) {
-                          showAppSnackBar(
-                            context,
-                            '已复制${_traversalMode.label}纯文本序列',
-                          );
-                        }
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Text('速度', style: textTheme.labelMedium),
-                    Expanded(
-                      child: Slider(
-                        min: 200,
-                        max: 1200,
-                        divisions: 5,
-                        value: _traversalIntervalMs.toDouble(),
-                        label: '${_traversalIntervalMs}ms/节点',
-                        onChanged: (double v) {
-                          setState(() => _traversalIntervalMs = v.round());
-                          if (_traversalPlaying) {
-                            _startTraversalAnimation();
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+          Text(
+            '子树遍历序列与动画',
+            style: textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
             ),
           ),
-          Divider(height: 1, color: colors.outlineVariant),
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(12),
-              itemCount: sections.length,
-              itemBuilder: (BuildContext ctx, int idx) {
-                final TreeTraversalSection sec = sections[idx];
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: AppPressCard(
-                    padding: const EdgeInsets.all(12),
+          const SizedBox(height: 6),
+          Text(
+            '先选定遍历根节点，再从该节点出发遍历其整棵子树。',
+            style: textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          if (root != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerHighest.withValues(alpha: 0.55),
+                borderRadius: StyleString.mdRadius,
+                border: Border.all(color: colors.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.account_tree_outlined,
+                    size: 18,
+                    color: colors.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '树 ${idx + 1}：${sec.root.name}（${sec.sequence.length} 人）',
-                          style: textTheme.labelLarge?.copyWith(
-                            color: colors.primary,
-                            fontWeight: FontWeight.w700,
+                          '遍历根节点',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        SelectableText(
-                          sec.sequence
-                              .map((Employee e) => '${e.name}(${e.employeeNo})')
-                              .join(' → '),
-                          style: textTheme.bodySmall,
+                        const SizedBox(height: 2),
+                        Text(
+                          '${root.name}（${root.employeeNo}）· ${root.department}',
+                          style: textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
                   ),
-                );
-              },
+                  TextButton(
+                    onPressed: () => _openTraversalRootPicker(forest),
+                    child: const Text('更换'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '也可直接在画布上点选节点作为根；当前子树共 $subtreeSize 人。',
+              style: textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Text(
+            '遍历方式',
+            style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: TraversalOrderMode.values
+                .map(
+                  (TraversalOrderMode m) => AppToolPill(
+                    label: m.label,
+                    selected: _traversalMode == m,
+                    onPressed: () {
+                      _traversalTimer?.cancel();
+                      setState(() {
+                        _traversalMode = m;
+                        _traversalPlaying = false;
+                        _traversalStepIndex = -1;
+                        _traversalFlatSequence = const <Employee>[];
+                      });
+                    },
+                  ),
+                )
+                .toList(growable: false),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '演示模式',
+            style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: TraversalStageMode.values
+                .map(
+                  (TraversalStageMode m) => AppToolPill(
+                    label: m.label,
+                    selected: _traversalViewMode == m,
+                    tooltip: m == TraversalStageMode.overview
+                        ? '展开所选根节点下全部节点并缩放适配窗口，遍历时只高亮节点、不移动画布'
+                        : '原有方式：逐节点跟随移动镜头并展开全部节点',
+                    onPressed: () => _setTraversalViewMode(m),
+                  ),
+                )
+                .toList(growable: false),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _traversalViewMode == TraversalStageMode.overview
+                ? '全览高亮：展开所选根节点的全部后代并缩放至整棵子树落入窗口，遍历时只高亮节点，不移动画布。'
+                : '镜头跟随：沿用原有方式，逐个节点把镜头居中到当前高亮节点并展开全部节点。',
+            style: textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              AppToolPill(
+                label: _traversalPlaying ? '暂停' : '播放动画',
+                icon: _traversalPlaying
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                selected: _traversalPlaying,
+                onPressed: () {
+                  if (_traversalPlaying) {
+                    _traversalTimer?.cancel();
+                    setState(() => _traversalPlaying = false);
+                  } else {
+                    _startTraversalAnimation();
+                  }
+                },
+              ),
+              AppToolPill(
+                label: '单步',
+                icon: Icons.skip_next_rounded,
+                onPressed: _stepTraversal,
+              ),
+              AppToolPill(
+                label: '复制序列',
+                icon: Icons.copy_rounded,
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: copyBuffer.toString()),
+                  );
+                  if (context.mounted) {
+                    showAppSnackBar(
+                      context,
+                      '已复制${_traversalMode.label}纯文本序列',
+                    );
+                  }
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text('速度', style: textTheme.labelMedium),
+              Expanded(
+                child: Slider(
+                  min: 200,
+                  max: 1200,
+                  divisions: 5,
+                  value: _traversalIntervalMs.toDouble(),
+                  label: '${_traversalIntervalMs}ms/节点',
+                  onChanged: (double v) {
+                    setState(() => _traversalIntervalMs = v.round());
+                    if (_traversalPlaying) {
+                      _startTraversalAnimation();
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '多叉树中序约定：先遍历第 1 棵子树 → 访问根节点 → 再依次遍历其余子树。',
+            style: textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Divider(height: 1, color: colors.outlineVariant),
+          const SizedBox(height: 12),
+          ...sections.map(
+            (TreeTraversalSection sec) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: AppPressCard(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '子树根：${sec.root.name}（${sec.sequence.length} 人）',
+                      style: textTheme.labelLarge?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SelectableText(
+                      sec.sequence
+                          .map((Employee e) => '${e.name}(${e.employeeNo})')
+                          .join(' → '),
+                      style: textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ],

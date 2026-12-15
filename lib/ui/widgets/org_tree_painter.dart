@@ -339,6 +339,23 @@ class OrgTreePainter extends CustomPainter {
       }
       _paintNodeCard(canvas, node);
     }
+    if (traversalActiveNodeId != null) {
+      final TreeNodeLayout? activeNode = layout.byId[traversalActiveNodeId!];
+      if (activeNode != null && activeNode.rect.overlaps(visibleRect)) {
+        // 屏幕恒定粗细的高亮描边：全览演示把画布缩得很小时，当前遍历节点依然醒目。
+        final double ringInflate = 6.0 / scale;
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            activeNode.rect.inflate(ringInflate),
+            Radius.circular(StyleString.cardRadiusValue + ringInflate),
+          ),
+          Paint()
+            ..color = colorScheme.primary
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.4 / scale,
+        );
+      }
+    }
     if (penPreview != null) {
       _paintPenPreview(canvas, penPreview!);
     }
